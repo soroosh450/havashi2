@@ -5,6 +5,7 @@ import { createRequestHandler } from "react-router";
 type Env = {
   DB: D1Database;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  TELEGRAM_BOT_TOKEN?: string;
 };
 
 type TelegramFile = {
@@ -46,6 +47,7 @@ const app = new Hono<{ Bindings: Env }>();
 app.get("/api/check-secret", (c) => {
   return c.json({
     configured: Boolean(c.env.TELEGRAM_WEBHOOK_SECRET),
+    botConfigured: Boolean(c.env.TELEGRAM_BOT_TOKEN),
   });
 });
 
@@ -54,10 +56,7 @@ app.post("/api/telegram/webhook", async (c) => {
   const secret = c.env.TELEGRAM_WEBHOOK_SECRET;
 
   if (!secret) {
-    return c.json(
-      { error: "Webhook secret is not configured" },
-      503
-    );
+    return c.json({ error: "Webhook secret is not configured" }, 503);
   }
 
   const receivedSecret = c.req.header(
@@ -86,9 +85,8 @@ app.post("/api/telegram/webhook", async (c) => {
 
   const db = c.env.DB;
 
-  // Claim this update.
-  // New updates and previously failed updates can be claimed.
-  // Processed or currently received updates are ignored.
+  // Claim a new update, retry a failed update,
+  // or recover an update stuck for more than one minute.
   try {
     const claim = await db
       .prepare(`
@@ -100,29 +98,42 @@ app.post("/api/telegram/webhook", async (c) => {
           processed_at = NULL,
           error = NULL
         WHERE telegram_updates.status = 'failed'
+           OR (
+             telegram_updates.status = 'received'
+             AND telegram_updates.received_at <=
+                 datetime('now', '-1 minute')
+           )
         RETURNING update_id
       `)
       .bind(update.update_id)
       .all<{ update_id: number }>();
 
     if (!claim.results?.length) {
-      return c.json({
-        ok: true,
-        duplicate: true,
-      });
+      const existing = await db
+        .prepare(`
+          SELECT status
+          FROM telegram_updates
+          WHERE update_id = ?
+        `)
+        .bind(update.update_id)
+        .first<{ status: string }>();
+
+      if (existing?.status === "processed") {
+        return c.json({ ok: true, duplicate: true });
+      }
+
+      // Ask Telegram to retry an update that may still be processing.
+      return c.json({ error: "Update is being processed" }, 503);
     }
   } catch {
-    return c.json(
-      { error: "Could not register update" },
-      500
-    );
+    return c.json({ error: "Could not register update" }, 500);
   }
 
   try {
     const message = update.message;
     const sender = message?.from;
 
-    // Updates without a regular message are safely acknowledged.
+    // Acknowledge updates that do not contain a regular message.
     if (!message || !sender) {
       await db
         .prepare(`
@@ -192,17 +203,20 @@ app.post("/api/telegram/webhook", async (c) => {
         sender.username ?? null
       ),
 
-      // Save the message only if the sender is not blocked.
+      // Save the message and its unique update ID.
+      // Blocked users are not inserted.
       db.prepare(`
         INSERT INTO messages (
           user_id,
           message_type,
           text_content,
           caption,
-          telegram_message_id
+          telegram_message_id,
+          telegram_update_id
         )
         SELECT
           id,
+          ?,
           ?,
           ?,
           ?,
@@ -215,11 +229,12 @@ app.post("/api/telegram/webhook", async (c) => {
         message.text ?? null,
         message.caption ?? null,
         message.message_id,
+        update.update_id,
         telegramId
       ),
     ];
 
-    // Save media attached to the newly received message.
+    // Attach media only to the message created by this exact update.
     if (media) {
       statements.push(
         db.prepare(`
@@ -234,13 +249,7 @@ app.post("/api/telegram/webhook", async (c) => {
             storage_key
           )
           SELECT
-            (
-              SELECT MAX(m.id)
-              FROM messages m
-              JOIN users u ON u.id = m.user_id
-              WHERE u.telegram_id = ?
-                AND m.telegram_message_id = ?
-            ),
+            id,
             ?,
             ?,
             ?,
@@ -248,29 +257,21 @@ app.post("/api/telegram/webhook", async (c) => {
             ?,
             ?,
             NULL
-          WHERE EXISTS (
-            SELECT 1
-            FROM messages m
-            JOIN users u ON u.id = m.user_id
-            WHERE u.telegram_id = ?
-              AND m.telegram_message_id = ?
-          )
+          FROM messages
+          WHERE telegram_update_id = ?
         `).bind(
-          telegramId,
-          message.message_id,
           media.file_id,
           media.file_unique_id ?? null,
           media.file_name ?? null,
           media.mime_type ?? null,
           media.file_size ?? null,
           messageType,
-          telegramId,
-          message.message_id
+          update.update_id
         )
       );
     }
 
-    // Mark update as processed in the same batch.
+    // Mark processed in the same transaction as message/media storage.
     statements.push(
       db.prepare(`
         UPDATE telegram_updates
@@ -281,12 +282,11 @@ app.post("/api/telegram/webhook", async (c) => {
       `).bind(update.update_id)
     );
 
-    // D1 batch executes these statements transactionally.
     await db.batch(statements);
 
     return c.json({ ok: true });
   } catch {
-    // Allow Telegram retry to process this update again.
+    // A failed update can be claimed again by Telegram's retry.
     try {
       await db
         .prepare(`
@@ -298,13 +298,10 @@ app.post("/api/telegram/webhook", async (c) => {
         .bind(update.update_id)
         .run();
     } catch {
-      // Do not expose internal database errors.
+      // Keep internal database errors private.
     }
 
-    return c.json(
-      { error: "Message processing failed" },
-      500
-    );
+    return c.json({ error: "Message processing failed" }, 500);
   }
 });
 
@@ -324,3 +321,4 @@ app.get("*", (c) => {
 });
 
 export default app;
+
