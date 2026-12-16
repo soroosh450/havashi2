@@ -1,17 +1,112 @@
+
 import type { Route } from "./+types/home";
-import { Welcome } from "../welcome/welcome";
 
 export function meta({}: Route.MetaArgs) {
   return [
-    { title: "New React Router App" },
-    { name: "description", content: "Welcome to React Router!" },
+    { title: "حواشی | پنل مدیریت" },
+    { name: "description", content: "پنل مدیریت رسانه حواشی" },
   ];
 }
 
-export function loader({ context }: Route.LoaderArgs) {
-  return { message: context.cloudflare.env.VALUE_FROM_CLOUDFLARE };
-}
+export default function Home() {
+  return (
+    <main dir="rtl" style={{
+      minHeight: "100vh",
+      background: "#10141d",
+      color: "#f1f5f9",
+      fontFamily: "Tahoma, sans-serif",
+      padding: "24px",
+      boxSizing: "border-box"
+    }}>
+      <header style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: "16px",
+        borderBottom: "1px solid #293241",
+        paddingBottom: "22px"
+      }}>
+        <div>
+          <h1 style={{margin: 0, fontSize: "27px"}}>حواشی</h1>
+          <p style={{color: "#94a3b8", marginBottom: 0}}>
+            پنل مدیریت رسانه دانشجویی
+          </p>
+        </div>
+        <span style={{
+          background: "#193c32",
+          color: "#6ee7b7",
+          padding: "9px 15px",
+          borderRadius: "9px"
+        }}>سامانه مدیریت</span>
+      </header>
 
-export default function Home({ loaderData }: Route.ComponentProps) {
-  return <Welcome message={loaderData.message} />;
+      <section style={{marginTop: "30px"}}>
+        <h2 style={{fontSize: "20px"}}>نمای کلی</h2>
+        <div style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+          gap: "14px"
+        }}>
+          {[
+            ["پیام‌های دریافتی", "۰"],
+            ["در انتظار تأیید", "۰"],
+            ["مطالب منتشرشده", "۰"],
+            ["کاربران", "۰"]
+          ].map(([label, value]) => (
+            <div key={label} style={{
+              background: "#1b2330",
+              border: "1px solid #293647",
+              borderRadius: "13px",
+              padding: "20px"
+            }}>
+              <p style={{color: "#94a3b8", marginTop: 0}}>{label}</p>
+              <strong style={{fontSize: "29px"}}>{value}</strong>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section style={{marginTop: "32px"}}>
+        <h2 style={{fontSize: "20px"}}>بخش‌های مدیریت</h2>
+        <div style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          gap: "14px"
+        }}>
+          {[
+            ["📥", "صندوق پیام‌ها", "دریافت و بررسی پیام‌های دانشجویان"],
+            ["📝", "انتشار مطالب", "تأیید و انتشار در کانال"],
+            ["👥", "مدیریت کاربران", "مشاهده و مدیریت فرستندگان"],
+            ["💬", "گفت‌وگوها", "پاسخ خصوصی به دانشجویان"],
+            ["🗂️", "آرشیو", "جست‌وجو در مطالب و سوابق"],
+            ["⚙️", "تنظیمات", "مدیریت دسترسی و سامانه"]
+          ].map(([icon, title, description]) => (
+            <div key={title} style={{
+              background: "#1b2330",
+              border: "1px solid #293647",
+              borderRadius: "13px",
+              padding: "20px"
+            }}>
+              <div style={{fontSize: "25px"}}>{icon}</div>
+              <h3>{title}</h3>
+              <p style={{color: "#94a3b8", fontSize: "13px"}}>
+                {description}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <footer style={{
+        marginTop: "45px",
+        color: "#64748b",
+        borderTop: "1px solid #293241",
+        paddingTop: "18px",
+        fontSize: "12px"
+      }}>
+        حواشی | سامانه مدیریت مستقل
+      </footer>
+    </main>
+  );
 }
