@@ -475,6 +475,97 @@ app.post("/api/auth/logout", async (c) => {
   return c.json({ ok: true });
 });
 
+// Send private reply to message sender
+app.post("/api/messages/:id/reply", async (c) => {
+  const session = await getSession(c);
+
+  if (!session) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  let body: { text?: string };
+
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid request" }, 400);
+  }
+
+  const replyText = String(body.text || "").trim();
+
+  if (!replyText || replyText.length > 4096) {
+    return c.json(
+      { error: "متن پاسخ باید بین ۱ تا ۴۰۹۶ کاراکتر باشد." },
+      400
+    );
+  }
+
+  const messageId = Number(c.req.param("id"));
+
+  if (!Number.isSafeInteger(messageId) || messageId <= 0) {
+    return c.json({ error: "Invalid message ID" }, 400);
+  }
+
+  const token = c.env.TELEGRAM_BOT_TOKEN;
+
+  if (!token) {
+    return c.json({ error: "Telegram bot is not configured" }, 503);
+  }
+
+  try {
+    const message = await c.env.DB.prepare(`
+      SELECT u.telegram_id, u.is_blocked
+      FROM messages m
+      JOIN users u ON u.id = m.user_id
+      WHERE m.id = ?
+    `)
+      .bind(messageId)
+      .first<{ telegram_id: string; is_blocked: number }>();
+
+    if (!message) {
+      return c.json({ error: "Message not found" }, 404);
+    }
+
+    if (message.is_blocked) {
+      return c.json({ error: "این کاربر مسدود شده است." }, 403);
+    }
+
+    const telegramResponse = await fetch(
+      `https://api.telegram.org/bot${token}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          chat_id: message.telegram_id,
+          text: replyText
+        })
+      }
+    );
+
+    const result = await telegramResponse.json() as {
+      ok: boolean;
+      description?: string;
+    };
+
+    if (!telegramResponse.ok || !result.ok) {
+      return c.json(
+        {
+          error: "ارسال پاسخ در تلگرام انجام نشد.",
+          details: result.description || "Telegram API error"
+        },
+        502
+      );
+    }
+
+    return c.json({ ok: true, message: "پاسخ ارسال شد." });
+
+  } catch {
+    return c.json({ error: "Reply delivery failed" }, 500);
+  }
+});
+
 // Secure media delivery through Telegram
 app.get("/api/media/:id", async (c) => {
   const session = await getSession(c);
