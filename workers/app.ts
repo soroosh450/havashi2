@@ -82,6 +82,12 @@ async function getSession(c: any) {
   return session || null;
 }
 
+function safeFilename(value: string): string {
+  return value
+    .replace(/[\\/:*?"<>|\r\n]/g, "_")
+    .slice(0, 180) || "telegram-file";
+}
+
 // Telegram Webhook
 app.post("/api/telegram/webhook", async (c) => {
   const secret = c.env.TELEGRAM_WEBHOOK_SECRET;
@@ -117,29 +123,29 @@ app.post("/api/telegram/webhook", async (c) => {
   const db = c.env.DB;
 
   try {
-    const claim = await db
-      .prepare(`
-        INSERT INTO telegram_updates (update_id, status)
-        VALUES (?, 'received')
-        ON CONFLICT(update_id) DO UPDATE SET
-          status = 'received',
-          received_at = CURRENT_TIMESTAMP,
-          processed_at = NULL,
-          error = NULL
-        WHERE telegram_updates.status = 'failed'
-           OR (
-             telegram_updates.status = 'received'
-             AND telegram_updates.received_at <=
-                 datetime('now', '-1 minute')
-           )
-        RETURNING update_id
-      `)
+    const claim = await db.prepare(`
+      INSERT INTO telegram_updates (update_id, status)
+      VALUES (?, 'received')
+      ON CONFLICT(update_id) DO UPDATE SET
+        status = 'received',
+        received_at = CURRENT_TIMESTAMP,
+        processed_at = NULL,
+        error = NULL
+      WHERE telegram_updates.status = 'failed'
+         OR (
+           telegram_updates.status = 'received'
+           AND telegram_updates.received_at <=
+               datetime('now', '-1 minute')
+         )
+      RETURNING update_id
+    `)
       .bind(update.update_id)
       .all<{ update_id: number }>();
 
     if (!claim.results?.length) {
-      const existing = await db
-        .prepare("SELECT status FROM telegram_updates WHERE update_id = ?")
+      const existing = await db.prepare(
+        "SELECT status FROM telegram_updates WHERE update_id = ?"
+      )
         .bind(update.update_id)
         .first<{ status: string }>();
 
@@ -171,7 +177,7 @@ app.post("/api/telegram/webhook", async (c) => {
 
     const telegramId = String(sender.id);
 
-    // Login code request from an authorized admin.
+    // Login code request
     if (
       message.text?.trim() === "/login" ||
       message.text?.trim().startsWith("/login@")
@@ -189,10 +195,14 @@ app.post("/api/telegram/webhook", async (c) => {
         ).padStart(6, "0");
 
         const codeHash = await hashCode(telegramId + ":" + code);
-        const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+        const expiresAt = new Date(
+          Date.now() + 5 * 60 * 1000
+        ).toISOString();
 
         await db.prepare(`
-          INSERT INTO login_codes (telegram_id, code_hash, expires_at, attempts)
+          INSERT INTO login_codes (
+            telegram_id, code_hash, expires_at, attempts
+          )
           VALUES (?, ?, ?, 0)
           ON CONFLICT(telegram_id) DO UPDATE SET
             code_hash = excluded.code_hash,
@@ -208,7 +218,9 @@ app.post("/api/telegram/webhook", async (c) => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chat_id: telegramId,
-              text: `کد ورود پنل حواشی: ${code}\nاین کد تا ۵ دقیقه اعتبار دارد. آن را در اختیار کسی قرار ندهید.`
+              text:
+                `کد ورود پنل حواشی: ${code}\n` +
+                "این کد تا ۵ دقیقه اعتبار دارد. آن را در اختیار کسی قرار ندهید."
             })
           }
         );
@@ -252,7 +264,9 @@ app.post("/api/telegram/webhook", async (c) => {
 
     const statements = [
       db.prepare(`
-        INSERT INTO users (telegram_id, first_name, last_name, username)
+        INSERT INTO users (
+          telegram_id, first_name, last_name, username
+        )
         VALUES (?, ?, ?, ?)
         ON CONFLICT(telegram_id) DO UPDATE SET
           first_name = excluded.first_name,
@@ -267,8 +281,12 @@ app.post("/api/telegram/webhook", async (c) => {
 
       db.prepare(`
         INSERT INTO messages (
-          user_id, message_type, text_content, caption,
-          telegram_message_id, telegram_update_id
+          user_id,
+          message_type,
+          text_content,
+          caption,
+          telegram_message_id,
+          telegram_update_id
         )
         SELECT id, ?, ?, ?, ?, ?
         FROM users
@@ -288,12 +306,21 @@ app.post("/api/telegram/webhook", async (c) => {
       statements.push(
         db.prepare(`
           INSERT INTO media (
-            message_id, file_id, file_unique_id, file_name,
-            mime_type, file_size, media_type, storage_key
+            message_id,
+            file_id,
+            file_unique_id,
+            file_name,
+            mime_type,
+            file_size,
+            media_type,
+            storage_key
           )
-          SELECT id, ?, ?, ?, ?, ?, ?, NULL
+          SELECT
+            id, ?, ?, ?, ?, ?, ?, NULL
           FROM messages
           WHERE telegram_update_id = ?
+          ORDER BY id DESC
+          LIMIT 1
         `).bind(
           media.file_id,
           media.file_unique_id ?? null,
@@ -392,8 +419,9 @@ app.post("/api/auth/login", async (c) => {
   }
 
   const sessionId = randomHex(32);
-  const sessionExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-    .toISOString();
+  const sessionExpiry = new Date(
+    Date.now() + 7 * 24 * 60 * 60 * 1000
+  ).toISOString();
 
   await c.env.DB.batch([
     c.env.DB.prepare(`
@@ -447,6 +475,122 @@ app.post("/api/auth/logout", async (c) => {
   return c.json({ ok: true });
 });
 
+// Secure media delivery through Telegram
+app.get("/api/media/:id", async (c) => {
+  const session = await getSession(c);
+
+  if (!session) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  const mediaId = Number(c.req.param("id"));
+
+  if (!Number.isSafeInteger(mediaId) || mediaId <= 0) {
+    return c.json({ error: "Invalid media ID" }, 400);
+  }
+
+  const token = c.env.TELEGRAM_BOT_TOKEN;
+
+  if (!token) {
+    return c.json({ error: "Telegram bot is not configured" }, 503);
+  }
+
+  try {
+    const media = await c.env.DB.prepare(`
+      SELECT
+        file_id,
+        file_name,
+        mime_type,
+        media_type
+      FROM media
+      WHERE id = ?
+    `).bind(mediaId).first<{
+      file_id: string;
+      file_name: string | null;
+      mime_type: string | null;
+      media_type: string;
+    }>();
+
+    if (!media) {
+      return c.json({ error: "Media not found" }, 404);
+    }
+
+    const fileInfoResponse = await fetch(
+      `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(media.file_id)}`
+    );
+
+    if (!fileInfoResponse.ok) {
+      return c.json({ error: "Could not retrieve Telegram file" }, 502);
+    }
+
+    const fileInfo = await fileInfoResponse.json() as {
+      ok: boolean;
+      result?: { file_path?: string };
+    };
+
+    const filePath = fileInfo.result?.file_path;
+
+    if (!fileInfo.ok || !filePath) {
+      return c.json({ error: "Telegram file path unavailable" }, 502);
+    }
+
+    const telegramFileResponse = await fetch(
+      `https://api.telegram.org/file/bot${token}/${filePath}`
+    );
+
+    if (!telegramFileResponse.ok || !telegramFileResponse.body) {
+      return c.json({ error: "Could not download Telegram file" }, 502);
+    }
+
+    const inlineTypes = [
+      "photo",
+      "video",
+      "voice",
+      "audio",
+      "animation",
+      "video_note",
+      "sticker"
+    ];
+
+    const filename = safeFilename(
+      media.file_name || `${media.media_type}-${mediaId}`
+    );
+
+    const contentType =
+      media.mime_type ||
+      telegramFileResponse.headers.get("Content-Type") ||
+      "application/octet-stream";
+
+    const disposition = inlineTypes.includes(media.media_type)
+      ? "inline"
+      : "attachment";
+
+    const headers = new Headers();
+    headers.set("Content-Type", contentType);
+    headers.set(
+      "Content-Disposition",
+      `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    );
+    headers.set("Cache-Control", "private, no-store");
+    headers.set("X-Content-Type-Options", "nosniff");
+
+    const contentLength =
+      telegramFileResponse.headers.get("Content-Length");
+
+    if (contentLength) {
+      headers.set("Content-Length", contentLength);
+    }
+
+    return new Response(telegramFileResponse.body, {
+      status: 200,
+      headers
+    });
+
+  } catch {
+    return c.json({ error: "Media delivery failed" }, 502);
+  }
+});
+
 // Protected inbox API
 app.get("/api/messages", async (c) => {
   const session = await getSession(c);
@@ -472,11 +616,12 @@ app.get("/api/messages", async (c) => {
         (
           SELECT json_group_array(
             json_object(
-              'file_id', media.file_id,
+              'id', media.id,
               'media_type', media.media_type,
               'file_name', media.file_name,
               'mime_type', media.mime_type,
-              'file_size', media.file_size
+              'file_size', media.file_size,
+              'url', '/api/media/' || media.id
             )
           )
           FROM media
@@ -486,12 +631,30 @@ app.get("/api/messages", async (c) => {
       JOIN users u ON u.id = m.user_id
       ORDER BY m.id DESC
       LIMIT 100
-    `).all();
+    `).all<any>();
+
+    const messages = (result.results || []).map((message: any) => {
+      let media = [];
+
+      try {
+        media = typeof message.media === "string"
+          ? JSON.parse(message.media)
+          : message.media || [];
+      } catch {
+        media = [];
+      }
+
+      return {
+        ...message,
+        media
+      };
+    });
 
     return c.json({
       ok: true,
-      messages: result.results
+      messages
     });
+
   } catch {
     return c.json({ error: "Could not load messages" }, 500);
   }
