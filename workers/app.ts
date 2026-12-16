@@ -1,3 +1,4 @@
+
 import { Hono } from "hono";
 import { createRequestHandler } from "react-router";
 
@@ -171,9 +172,10 @@ app.post("/api/telegram/webhook", async (c) => {
     const telegramId = String(sender.id);
 
     // Login code request from an authorized admin.
-    if (message.text?.trim() === "/login" ||
-        message.text?.trim().startsWith("/login@")) {
-
+    if (
+      message.text?.trim() === "/login" ||
+      message.text?.trim().startsWith("/login@")
+    ) {
       const admin = await db.prepare(`
         SELECT telegram_id
         FROM admins
@@ -369,8 +371,11 @@ app.post("/api/auth/login", async (c) => {
     attempts: number;
   }>();
 
-  if (!record || record.attempts >= 5 ||
-      Date.parse(record.expires_at) <= Date.now()) {
+  if (
+    !record ||
+    record.attempts >= 5 ||
+    Date.parse(record.expires_at) <= Date.now()
+  ) {
     return c.json({ error: "Code expired or unavailable" }, 401);
   }
 
@@ -440,6 +445,56 @@ app.post("/api/auth/logout", async (c) => {
   );
 
   return c.json({ ok: true });
+});
+
+// Protected inbox API
+app.get("/api/messages", async (c) => {
+  const session = await getSession(c);
+
+  if (!session) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  try {
+    const result = await c.env.DB.prepare(`
+      SELECT
+        m.id,
+        m.message_type,
+        m.text_content,
+        m.caption,
+        m.status,
+        m.created_at,
+        m.reply_to_post_number,
+        u.telegram_id,
+        u.first_name,
+        u.last_name,
+        u.username,
+        (
+          SELECT json_group_array(
+            json_object(
+              'file_id', media.file_id,
+              'media_type', media.media_type,
+              'file_name', media.file_name,
+              'mime_type', media.mime_type,
+              'file_size', media.file_size
+            )
+          )
+          FROM media
+          WHERE media.message_id = m.id
+        ) AS media
+      FROM messages m
+      JOIN users u ON u.id = m.user_id
+      ORDER BY m.id DESC
+      LIMIT 100
+    `).all();
+
+    return c.json({
+      ok: true,
+      messages: result.results
+    });
+  } catch {
+    return c.json({ error: "Could not load messages" }, 500);
+  }
 });
 
 // React Router fallback
