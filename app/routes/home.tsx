@@ -9,11 +9,12 @@ type AuthInfo = {
 };
 
 type MediaItem = {
-  file_id: string;
+  id: number;
   media_type: string;
   file_name?: string | null;
   mime_type?: string | null;
   file_size?: number | null;
+  url: string;
 };
 
 type InboxMessage = {
@@ -78,6 +79,17 @@ function formatDate(value: string): string {
   });
 }
 
+function formatSize(size?: number | null): string {
+  if (!size) return "";
+
+  if (size < 1024) return `${size} بایت`;
+  if (size < 1024 * 1024) {
+    return `${(size / 1024).toFixed(1)} کیلوبایت`;
+  }
+
+  return `${(size / (1024 * 1024)).toFixed(2)} مگابایت`;
+}
+
 function messageTypeLabel(type: string): string {
   const labels: Record<string, string> = {
     text: "متن",
@@ -93,6 +105,161 @@ function messageTypeLabel(type: string): string {
   };
 
   return labels[type] || type;
+}
+
+function MediaViewer({ item }: { item: MediaItem }) {
+  const type = item.media_type;
+  const mime = item.mime_type || "";
+  const url = item.url;
+
+  const isImage =
+    type === "photo" ||
+    (type === "sticker" && mime.startsWith("image/")) ||
+    (type === "document" && mime.startsWith("image/"));
+
+  const isVideo =
+    type === "video" ||
+    type === "video_note" ||
+    type === "animation" ||
+    (type === "document" && mime.startsWith("video/")) ||
+    (type === "sticker" && mime.startsWith("video/"));
+
+  const isAudio =
+    type === "voice" ||
+    type === "audio" ||
+    (type === "document" && mime.startsWith("audio/"));
+
+  const fileName = item.file_name || `${type}-${item.id}`;
+
+  return (
+    <div
+      style={{
+        background: "#101923",
+        border: "1px solid #293647",
+        borderRadius: "11px",
+        padding: "12px",
+        marginTop: "12px",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "8px",
+          color: "#cbd5e1",
+          fontSize: "12px",
+          marginBottom: "10px",
+        }}
+      >
+        <strong>{messageTypeLabel(type)}</strong>
+        <span>{formatSize(item.file_size)}</span>
+      </div>
+
+      {isImage && (
+        <a href={url} target="_blank" rel="noreferrer">
+          <img
+            src={url}
+            alt={fileName}
+            loading="lazy"
+            style={{
+              display: "block",
+              maxWidth: "100%",
+              maxHeight: "420px",
+              objectFit: "contain",
+              borderRadius: "8px",
+              margin: "auto",
+            }}
+          />
+        </a>
+      )}
+
+      {isVideo && (
+        <video
+          src={url}
+          controls
+          playsInline
+          preload="metadata"
+          style={{
+            display: "block",
+            width: "100%",
+            maxHeight: "420px",
+            borderRadius: "8px",
+            background: "#000",
+          }}
+        >
+          مرورگر شما از پخش این ویدیو پشتیبانی نمی‌کند.
+        </video>
+      )}
+
+      {isAudio && (
+        <audio
+          src={url}
+          controls
+          preload="metadata"
+          style={{
+            display: "block",
+            width: "100%",
+            marginTop: "8px",
+          }}
+        >
+          مرورگر شما از پخش فایل صوتی پشتیبانی نمی‌کند.
+        </audio>
+      )}
+
+      {!isImage && !isVideo && !isAudio && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "12px",
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ overflowWrap: "anywhere" }}>
+              {fileName}
+            </div>
+            {item.mime_type && (
+              <div style={{ color: "#64748b", marginTop: "4px" }}>
+                {item.mime_type}
+              </div>
+            )}
+          </div>
+
+          <a
+            href={url}
+            style={{
+              display: "inline-block",
+              background: "#2563eb",
+              color: "#fff",
+              textDecoration: "none",
+              padding: "9px 14px",
+              borderRadius: "8px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            دریافت فایل
+          </a>
+        </div>
+      )}
+
+      {(isImage || isVideo || isAudio) && (
+        <div
+          style={{
+            color: "#64748b",
+            fontSize: "11px",
+            marginTop: "9px",
+            overflowWrap: "anywhere",
+          }}
+        >
+          {fileName}
+          {item.mime_type ? ` | ${item.mime_type}` : ""}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function Home({ loaderData }: Route.ComponentProps) {
@@ -161,7 +328,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           }
         }
       } catch {
-        if (active) setError("ارتباط با سرور برقرار نشد.");
+        if (active) {
+          setError("ارتباط با سرور برقرار نشد.");
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -457,6 +626,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           <strong style={{ fontSize: "30px" }}>
             {messages.length.toLocaleString("fa-IR")}
           </strong>
+
           <span style={{ color: "#64748b", fontSize: "12px" }}>
             {" "}از حداکثر ۱۰۰ پیام آخر
           </span>
@@ -596,43 +766,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                   </div>
                 )}
 
-                {mediaItems.length > 0 && (
-                  <div style={{ marginTop: "14px" }}>
-                    <p style={{ color: "#94a3b8", fontSize: "13px" }}>
-                      فایل‌های پیوست:
-                    </p>
-
-                    {mediaItems.map((item, index) => (
-                      <div
-                        key={`${item.file_id}-${index}`}
-                        style={{
-                          background: "#101923",
-                          borderRadius: "8px",
-                          padding: "10px",
-                          marginTop: "7px",
-                          fontSize: "12px",
-                          color: "#cbd5e1",
-                          lineHeight: 2,
-                        }}
-                      >
-                        نوع: {messageTypeLabel(item.media_type)}
-                        {item.file_name && (
-                          <div>نام فایل: {item.file_name}</div>
-                        )}
-                        {item.mime_type && (
-                          <div>فرمت: {item.mime_type}</div>
-                        )}
-                        {item.file_size && (
-                          <div>
-                            حجم: {(
-                              item.file_size / 1024
-                            ).toFixed(1)} کیلوبایت
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {mediaItems.map((item, index) => (
+                  <MediaViewer
+                    key={`${item.id}-${index}`}
+                    item={item}
+                  />
+                ))}
 
                 <div
                   style={{
