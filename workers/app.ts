@@ -43,14 +43,6 @@ type TelegramUpdate = {
 
 const app = new Hono<{ Bindings: Env }>();
 
-// Temporary diagnostic route
-app.get("/api/check-secret", (c) => {
-  return c.json({
-    configured: Boolean(c.env.TELEGRAM_WEBHOOK_SECRET),
-    botConfigured: Boolean(c.env.TELEGRAM_BOT_TOKEN),
-  });
-});
-
 // Telegram Webhook
 app.post("/api/telegram/webhook", async (c) => {
   const secret = c.env.TELEGRAM_WEBHOOK_SECRET;
