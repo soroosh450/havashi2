@@ -1,4 +1,3 @@
-
 import type { Route } from "./+types/home";
 
 export function meta({}: Route.MetaArgs) {
@@ -8,7 +7,19 @@ export function meta({}: Route.MetaArgs) {
   ];
 }
 
-export default function Home() {
+export async function loader({ context }: Route.LoaderArgs) {
+  try {
+    const result = await context.cloudflare.env.DB
+      .prepare("SELECT 1 AS ok")
+      .first<{ ok: number }>();
+
+    return { dbConnected: result?.ok === 1 };
+  } catch {
+    return { dbConnected: false };
+  }
+}
+
+export default function Home({ loaderData }: Route.ComponentProps) {
   return (
     <main dir="rtl" style={{
       minHeight: "100vh",
@@ -18,95 +29,24 @@ export default function Home() {
       padding: "24px",
       boxSizing: "border-box"
     }}>
-      <header style={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: "16px",
-        borderBottom: "1px solid #293241",
-        paddingBottom: "22px"
+      <h1>حواشی</h1>
+      <p>پنل مدیریت رسانه دانشجویی</p>
+
+      <section style={{
+        background: "#1b2330",
+        padding: "20px",
+        borderRadius: "13px",
+        marginTop: "25px"
       }}>
-        <div>
-          <h1 style={{margin: 0, fontSize: "27px"}}>حواشی</h1>
-          <p style={{color: "#94a3b8", marginBottom: 0}}>
-            پنل مدیریت رسانه دانشجویی
-          </p>
-        </div>
-        <span style={{
-          background: "#193c32",
-          color: "#6ee7b7",
-          padding: "9px 15px",
-          borderRadius: "9px"
-        }}>سامانه مدیریت</span>
-      </header>
-
-      <section style={{marginTop: "30px"}}>
-        <h2 style={{fontSize: "20px"}}>نمای کلی</h2>
-        <div style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-          gap: "14px"
+        <h2>وضعیت اتصال دیتابیس</h2>
+        <strong style={{
+          color: loaderData.dbConnected ? "#6ee7b7" : "#f87171"
         }}>
-          {[
-            ["پیام‌های دریافتی", "۰"],
-            ["در انتظار تأیید", "۰"],
-            ["مطالب منتشرشده", "۰"],
-            ["کاربران", "۰"]
-          ].map(([label, value]) => (
-            <div key={label} style={{
-              background: "#1b2330",
-              border: "1px solid #293647",
-              borderRadius: "13px",
-              padding: "20px"
-            }}>
-              <p style={{color: "#94a3b8", marginTop: 0}}>{label}</p>
-              <strong style={{fontSize: "29px"}}>{value}</strong>
-            </div>
-          ))}
-        </div>
+          {loaderData.dbConnected
+            ? "متصل و فعال"
+            : "اتصال برقرار نشد"}
+        </strong>
       </section>
-
-      <section style={{marginTop: "32px"}}>
-        <h2 style={{fontSize: "20px"}}>بخش‌های مدیریت</h2>
-        <div style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-          gap: "14px"
-        }}>
-          {[
-            ["📥", "صندوق پیام‌ها", "دریافت و بررسی پیام‌های دانشجویان"],
-            ["📝", "انتشار مطالب", "تأیید و انتشار در کانال"],
-            ["👥", "مدیریت کاربران", "مشاهده و مدیریت فرستندگان"],
-            ["💬", "گفت‌وگوها", "پاسخ خصوصی به دانشجویان"],
-            ["🗂️", "آرشیو", "جست‌وجو در مطالب و سوابق"],
-            ["⚙️", "تنظیمات", "مدیریت دسترسی و سامانه"]
-          ].map(([icon, title, description]) => (
-            <div key={title} style={{
-              background: "#1b2330",
-              border: "1px solid #293647",
-              borderRadius: "13px",
-              padding: "20px"
-            }}>
-              <div style={{fontSize: "25px"}}>{icon}</div>
-              <h3>{title}</h3>
-              <p style={{color: "#94a3b8", fontSize: "13px"}}>
-                {description}
-              </p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <footer style={{
-        marginTop: "45px",
-        color: "#64748b",
-        borderTop: "1px solid #293241",
-        paddingTop: "18px",
-        fontSize: "12px"
-      }}>
-        حواشی | سامانه مدیریت مستقل
-      </footer>
     </main>
   );
 }
