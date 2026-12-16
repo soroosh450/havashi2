@@ -8,6 +8,13 @@
   "main": "./workers/app.ts",
   "vars": {
     "VALUE_FROM_CLOUDFLARE": "Hello from Hono/CF"
+"d1_databases": [
+  {
+    "binding": "DB",
+    "database_name": "havashi-db",
+    "database_id": "5b3c3a81-508c-43d3-816e-e90b8f484b48"
+  }
+],
   },
   "observability": {
     "enabled": true
