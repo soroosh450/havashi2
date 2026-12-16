@@ -274,6 +274,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState("");
 
+  const [replyingTo, setReplyingTo] = useState<number | null>(null);
+  const [replyText, setReplyText] = useState("");
+  const [replySending, setReplySending] = useState(false);
+  const [replyError, setReplyError] = useState("");
+  const [replySuccess, setReplySuccess] = useState("");
+
   async function loadMessages() {
     setMessagesLoading(true);
     setMessagesError("");
@@ -305,6 +311,47 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       setMessagesError("دریافت پیام‌ها با خطا مواجه شد.");
     } finally {
       setMessagesLoading(false);
+    }
+  }
+
+  async function handleSendReply(messageId: number) {
+    const text = replyText.trim();
+
+    if (!text || replySending) return;
+
+    setReplySending(true);
+    setReplyError("");
+    setReplySuccess("");
+
+    try {
+      const res = await fetch(`/api/messages/${messageId}/reply`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ text }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok || !data.ok) {
+        throw new Error(
+          data.error || "ارسال پاسخ انجام نشد."
+        );
+      }
+
+      setReplySuccess("پاسخ با موفقیت در تلگرام ارسال شد.");
+      setReplyText("");
+      setReplyingTo(null);
+    } catch (err) {
+      setReplyError(
+        err instanceof Error
+          ? err.message
+          : "ارسال پاسخ با خطا مواجه شد."
+      );
+    } finally {
+      setReplySending(false);
     }
   }
 
@@ -392,6 +439,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       setCode("");
       setTelegramId("");
       setMessagesError("");
+      setReplyingTo(null);
+      setReplyText("");
     }
   }
 
@@ -785,10 +834,153 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                     ? ` | پاسخ به حواشی ${message.reply_to_post_number}`
                     : ""}
                 </div>
+
+                <div style={{ marginTop: "16px" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplyError("");
+                      setReplySuccess("");
+                      setReplyText("");
+                      setReplyingTo(
+                        replyingTo === message.id ? null : message.id
+                      );
+                    }}
+                    style={{
+                      background: "#174b3d",
+                      color: "#a7f3d0",
+                      border: "1px solid #236b55",
+                      borderRadius: "9px",
+                      padding: "10px 16px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {replyingTo === message.id
+                      ? "بستن کادر پاسخ"
+                      : "پاسخ خصوصی"}
+                  </button>
+
+                  {replyingTo === message.id && (
+                    <div
+                      style={{
+                        marginTop: "12px",
+                        padding: "14px",
+                        background: "#101923",
+                        border: "1px solid #293647",
+                        borderRadius: "10px",
+                      }}
+                    >
+                      <label
+                        htmlFor={`reply-${message.id}`}
+                        style={{
+                          display: "block",
+                          marginBottom: "10px",
+                          color: "#cbd5e1",
+                          fontSize: "13px",
+                        }}
+                      >
+                        پاسخ به {senderName}
+                      </label>
+
+                      <textarea
+                        id={`reply-${message.id}`}
+                        value={replyText}
+                        onChange={(e) => {
+                          setReplyText(e.target.value);
+                          setReplyError("");
+                          setReplySuccess("");
+                        }}
+                        maxLength={4096}
+                        rows={4}
+                        placeholder="متن پاسخ را بنویس..."
+                        disabled={replySending}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          boxSizing: "border-box",
+                          resize: "vertical",
+                          padding: "12px",
+                          borderRadius: "8px",
+                          border: "1px solid #39475a",
+                          background: "#1b2330",
+                          color: "#fff",
+                          fontFamily: "Tahoma, sans-serif",
+                          fontSize: "14px",
+                          lineHeight: 2,
+                        }}
+                      />
+
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "10px",
+                          marginTop: "10px",
+                        }}
+                      >
+                        <span style={{ color: "#64748b", fontSize: "11px" }}>
+                          {replyText.length.toLocaleString("fa-IR")} از ۴۰۹۶
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={!replyText.trim() || replySending}
+                          onClick={() => handleSendReply(message.id)}
+                          style={{
+                            background:
+                              !replyText.trim() || replySending
+                                ? "#334155"
+                                : "#2563eb",
+                            color: "#fff",
+                            border: 0,
+                            borderRadius: "8px",
+                            padding: "11px 18px",
+                            cursor:
+                              !replyText.trim() || replySending
+                                ? "not-allowed"
+                                : "pointer",
+                          }}
+                        >
+                          {replySending ? "در حال ارسال..." : "ارسال پاسخ در تلگرام"}
+                        </button>
+                      </div>
+
+                      {replyError && (
+                        <p
+                          style={{
+                            color: "#fca5a5",
+                            fontSize: "13px",
+                            marginBottom: 0,
+                            lineHeight: 2,
+                          }}
+                        >
+                          {replyError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
               </article>
             );
           })}
         </div>
+
+        {replySuccess && (
+          <p
+            style={{
+              color: "#6ee7b7",
+              background: "#193c32",
+              padding: "12px",
+              borderRadius: "8px",
+              marginTop: "16px",
+              fontSize: "13px",
+            }}
+          >
+            {replySuccess}
+          </p>
+        )}
       </section>
 
       <footer
