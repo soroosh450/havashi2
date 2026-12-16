@@ -14,7 +14,6 @@ type MediaItem = {
   file_name?: string | null;
   mime_type?: string | null;
   file_size?: number | null;
-  url: string;
 };
 
 type InboxMessage = {
@@ -29,7 +28,7 @@ type InboxMessage = {
   first_name: string | null;
   last_name: string | null;
   username: string | null;
-  media: string | MediaItem[] | null;
+  media: MediaItem[];
 };
 
 export function meta({}: Route.MetaArgs) {
@@ -55,21 +54,8 @@ export async function loader({ context }: Route.LoaderArgs) {
   return { dbConnected };
 }
 
-function getMediaItems(media: InboxMessage["media"]): MediaItem[] {
-  if (!media) return [];
-
-  if (Array.isArray(media)) return media;
-
-  try {
-    const parsed = JSON.parse(media);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 function formatDate(value: string): string {
-  const date = new Date(value);
+  const date = new Date(value.replace(" ", "T") + (value.includes("Z") ? "" : "Z"));
 
   if (Number.isNaN(date.getTime())) return value;
 
@@ -108,9 +94,9 @@ function messageTypeLabel(type: string): string {
 }
 
 function MediaViewer({ item }: { item: MediaItem }) {
+  const url = `/api/media/${item.id}`;
   const type = item.media_type;
   const mime = item.mime_type || "";
-  const url = item.url;
 
   const isImage =
     type === "photo" ||
@@ -121,8 +107,7 @@ function MediaViewer({ item }: { item: MediaItem }) {
     type === "video" ||
     type === "video_note" ||
     type === "animation" ||
-    (type === "document" && mime.startsWith("video/")) ||
-    (type === "sticker" && mime.startsWith("video/"));
+    (type === "document" && mime.startsWith("video/"));
 
   const isAudio =
     type === "voice" ||
@@ -132,26 +117,22 @@ function MediaViewer({ item }: { item: MediaItem }) {
   const fileName = item.file_name || `${type}-${item.id}`;
 
   return (
-    <div
-      style={{
-        background: "#101923",
-        border: "1px solid #293647",
-        borderRadius: "11px",
-        padding: "12px",
-        marginTop: "12px",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: "8px",
-          color: "#cbd5e1",
-          fontSize: "12px",
-          marginBottom: "10px",
-        }}
-      >
+    <div style={{
+      background: "#101923",
+      border: "1px solid #293647",
+      borderRadius: "11px",
+      padding: "12px",
+      marginTop: "12px",
+    }}>
+      <div style={{
+        display: "flex",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: "8px",
+        color: "#cbd5e1",
+        fontSize: "12px",
+        marginBottom: "10px",
+      }}>
         <strong>{messageTypeLabel(type)}</strong>
         <span>{formatSize(item.file_size)}</span>
       </div>
@@ -187,9 +168,7 @@ function MediaViewer({ item }: { item: MediaItem }) {
             borderRadius: "8px",
             background: "#000",
           }}
-        >
-          مرورگر شما از پخش این ویدیو پشتیبانی نمی‌کند.
-        </video>
+        />
       )}
 
       {isAudio && (
@@ -197,65 +176,31 @@ function MediaViewer({ item }: { item: MediaItem }) {
           src={url}
           controls
           preload="metadata"
-          style={{
-            display: "block",
-            width: "100%",
-            marginTop: "8px",
-          }}
-        >
-          مرورگر شما از پخش فایل صوتی پشتیبانی نمی‌کند.
-        </audio>
+          style={{ display: "block", width: "100%", marginTop: "8px" }}
+        />
       )}
 
       {!isImage && !isVideo && !isAudio && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "12px",
-          }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <div style={{ overflowWrap: "anywhere" }}>
-              {fileName}
-            </div>
-            {item.mime_type && (
-              <div style={{ color: "#64748b", marginTop: "4px" }}>
-                {item.mime_type}
-              </div>
-            )}
-          </div>
-
+        <div style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}>
+          <span style={{ overflowWrap: "anywhere" }}>{fileName}</span>
           <a
             href={url}
             style={{
-              display: "inline-block",
               background: "#2563eb",
               color: "#fff",
               textDecoration: "none",
               padding: "9px 14px",
               borderRadius: "8px",
-              whiteSpace: "nowrap",
             }}
           >
             دریافت فایل
           </a>
-        </div>
-      )}
-
-      {(isImage || isVideo || isAudio) && (
-        <div
-          style={{
-            color: "#64748b",
-            fontSize: "11px",
-            marginTop: "9px",
-            overflowWrap: "anywhere",
-          }}
-        >
-          {fileName}
-          {item.mime_type ? ` | ${item.mime_type}` : ""}
         </div>
       )}
     </div>
@@ -296,19 +241,19 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         return;
       }
 
-      if (!res.ok) {
-        throw new Error("دریافت پیام‌ها ناموفق بود.");
-      }
-
       const data = await res.json();
 
-      if (!data.ok || !Array.isArray(data.messages)) {
-        throw new Error("پاسخ سرور معتبر نیست.");
+      if (!res.ok || data.success !== true || !Array.isArray(data.messages)) {
+        throw new Error(data.error || "پاسخ سرور معتبر نیست.");
       }
 
       setMessages(data.messages);
-    } catch {
-      setMessagesError("دریافت پیام‌ها با خطا مواجه شد.");
+    } catch (err) {
+      setMessagesError(
+        err instanceof Error
+          ? err.message
+          : "دریافت پیام‌ها با خطا مواجه شد."
+      );
     } finally {
       setMessagesLoading(false);
     }
@@ -327,28 +272,23 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       const res = await fetch(`/api/messages/${messageId}/reply`, {
         method: "POST",
         credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
 
       const data = await res.json();
 
-      if (!res.ok || !data.ok) {
-        throw new Error(
-          data.error || "ارسال پاسخ انجام نشد."
-        );
+      if (!res.ok || data.success !== true) {
+        throw new Error(data.error || "ارسال پاسخ انجام نشد.");
       }
 
       setReplySuccess("پاسخ با موفقیت در تلگرام ارسال شد.");
       setReplyText("");
       setReplyingTo(null);
+      await loadMessages();
     } catch (err) {
       setReplyError(
-        err instanceof Error
-          ? err.message
-          : "ارسال پاسخ با خطا مواجه شد."
+        err instanceof Error ? err.message : "ارسال پاسخ با خطا مواجه شد."
       );
     } finally {
       setReplySending(false);
@@ -364,20 +304,24 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           credentials: "same-origin",
         });
 
+        const data = await res.json();
+
         if (!active) return;
 
-        if (res.ok) {
-          const data: AuthInfo = await res.json();
-          setAuth(data);
+        if (res.ok && data.success === true && data.admin) {
+          const currentAuth: AuthInfo = {
+            authenticated: true,
+            telegram_id: data.admin.telegram_id,
+            role: data.admin.role,
+          };
 
-          if (data.authenticated) {
-            await loadMessages();
-          }
+          setAuth(currentAuth);
+          await loadMessages();
+        } else {
+          setAuth(null);
         }
       } catch {
-        if (active) {
-          setError("ارتباط با سرور برقرار نشد.");
-        }
+        if (active) setError("ارتباط با سرور برقرار نشد.");
       } finally {
         if (active) setLoading(false);
       }
@@ -408,20 +352,21 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
       const data = await res.json();
 
-      if (!res.ok) {
-        setError("کد ورود اشتباه است یا اعتبار آن تمام شده.");
-        return;
+      if (!res.ok || data.success !== true || !data.admin) {
+        throw new Error(data.error || "ورود ناموفق بود.");
       }
 
       setAuth({
         authenticated: true,
-        telegram_id: telegramId.trim(),
-        role: data.role,
+        telegram_id: data.admin.telegram_id,
+        role: data.admin.role,
       });
 
       await loadMessages();
-    } catch {
-      setError("ارتباط با سرور برقرار نشد.");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "ورود با خطا مواجه شد."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -463,29 +408,22 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   if (!auth?.authenticated) {
     return (
-      <main
-        dir="rtl"
-        style={{
-          ...pageStyle,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <form
-          onSubmit={handleLogin}
-          style={{
-            width: "100%",
-            maxWidth: "390px",
-            background: "#1b2330",
-            border: "1px solid #293647",
-            borderRadius: "18px",
-            padding: "28px",
-            boxSizing: "border-box",
-          }}
-        >
+      <main dir="rtl" style={{
+        ...pageStyle,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}>
+        <form onSubmit={handleLogin} style={{
+          width: "100%",
+          maxWidth: "390px",
+          background: "#1b2330",
+          border: "1px solid #293647",
+          borderRadius: "18px",
+          padding: "28px",
+          boxSizing: "border-box",
+        }}>
           <h1 style={{ fontSize: "28px", marginTop: 0 }}>حواشی</h1>
-
           <p style={{ color: "#94a3b8", marginBottom: "28px" }}>
             ورود امن مدیران پنل
           </p>
@@ -493,7 +431,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           <label style={{ display: "block", marginBottom: "9px" }}>
             شناسه تلگرام
           </label>
-
           <input
             value={telegramId}
             onChange={(e) => setTelegramId(e.target.value)}
@@ -516,7 +453,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           <label style={{ display: "block", marginBottom: "9px" }}>
             کد شش‌رقمی تلگرام
           </label>
-
           <input
             value={code}
             onChange={(e) => setCode(e.target.value)}
@@ -540,38 +476,21 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           />
 
           {error && (
-            <p style={{ color: "#fca5a5", fontSize: "13px" }}>
-              {error}
-            </p>
+            <p style={{ color: "#fca5a5", fontSize: "13px" }}>{error}</p>
           )}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            style={{
-              width: "100%",
-              padding: "14px",
-              background: "#2563eb",
-              color: "white",
-              border: 0,
-              borderRadius: "9px",
-              fontSize: "16px",
-              cursor: "pointer",
-            }}
-          >
+          <button type="submit" disabled={submitting} style={{
+            width: "100%",
+            padding: "14px",
+            background: "#2563eb",
+            color: "white",
+            border: 0,
+            borderRadius: "9px",
+            fontSize: "16px",
+            cursor: "pointer",
+          }}>
             {submitting ? "در حال بررسی..." : "ورود به پنل"}
           </button>
-
-          <p
-            style={{
-              color: "#64748b",
-              fontSize: "12px",
-              marginTop: "20px",
-              lineHeight: 2,
-            }}
-          >
-            فقط مدیران ثبت‌شده در سامانه اجازه ورود دارند.
-          </p>
         </form>
       </main>
     );
@@ -579,17 +498,15 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   return (
     <main dir="rtl" style={pageStyle}>
-      <header
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "16px",
-          borderBottom: "1px solid #293241",
-          paddingBottom: "22px",
-        }}
-      >
+      <header style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: "16px",
+        borderBottom: "1px solid #293241",
+        paddingBottom: "22px",
+      }}>
         <div>
           <h1 style={{ margin: 0, fontSize: "27px" }}>حواشی</h1>
           <p style={{ color: "#94a3b8", marginBottom: 0 }}>
@@ -597,32 +514,27 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           </p>
         </div>
 
-        <button
-          onClick={handleLogout}
-          style={{
-            background: "#482323",
-            color: "#fca5a5",
-            padding: "10px 15px",
-            border: 0,
-            borderRadius: "9px",
-            cursor: "pointer",
-          }}
-        >
+        <button onClick={handleLogout} style={{
+          background: "#482323",
+          color: "#fca5a5",
+          padding: "10px 15px",
+          border: 0,
+          borderRadius: "9px",
+          cursor: "pointer",
+        }}>
           خروج از حساب
         </button>
       </header>
 
       <section style={{ marginTop: "24px" }}>
-        <div
-          style={{
-            display: "inline-flex",
-            background: loaderData.dbConnected ? "#193c32" : "#482323",
-            color: loaderData.dbConnected ? "#6ee7b7" : "#fca5a5",
-            padding: "10px 14px",
-            borderRadius: "9px",
-            fontSize: "13px",
-          }}
-        >
+        <div style={{
+          display: "inline-flex",
+          background: loaderData.dbConnected ? "#193c32" : "#482323",
+          color: loaderData.dbConnected ? "#6ee7b7" : "#fca5a5",
+          padding: "10px 14px",
+          borderRadius: "9px",
+          fontSize: "13px",
+        }}>
           دیتابیس: {loaderData.dbConnected ? "متصل و فعال" : "اتصال برقرار نشد"}
         </div>
 
@@ -632,52 +544,42 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       </section>
 
       <section style={{ marginTop: "30px" }}>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "12px",
-          }}
-        >
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}>
           <h2 style={{ fontSize: "20px" }}>صندوق پیام‌ها</h2>
 
-          <button
-            onClick={loadMessages}
-            disabled={messagesLoading}
-            style={{
-              background: "#263b59",
-              color: "#bfdbfe",
-              border: "1px solid #385477",
-              borderRadius: "9px",
-              padding: "10px 15px",
-              cursor: "pointer",
-            }}
-          >
+          <button onClick={loadMessages} disabled={messagesLoading} style={{
+            background: "#263b59",
+            color: "#bfdbfe",
+            border: "1px solid #385477",
+            borderRadius: "9px",
+            padding: "10px 15px",
+            cursor: "pointer",
+          }}>
             {messagesLoading ? "در حال دریافت..." : "تازه‌سازی پیام‌ها"}
           </button>
         </div>
 
-        <div
-          style={{
-            background: "#1b2330",
-            border: "1px solid #293647",
-            borderRadius: "13px",
-            padding: "18px",
-            marginTop: "12px",
-          }}
-        >
+        <div style={{
+          background: "#1b2330",
+          border: "1px solid #293647",
+          borderRadius: "13px",
+          padding: "18px",
+          marginTop: "12px",
+        }}>
           <p style={{ color: "#94a3b8", margin: 0 }}>
-            تعداد پیام‌های دریافت‌شده در این فهرست
+            تعداد پیام‌های دریافت‌شده
           </p>
-
           <strong style={{ fontSize: "30px" }}>
             {messages.length.toLocaleString("fa-IR")}
           </strong>
-
           <span style={{ color: "#64748b", fontSize: "12px" }}>
-            {" "}از حداکثر ۱۰۰ پیام آخر
+            {" "}پیام
           </span>
         </div>
 
@@ -687,148 +589,109 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           </p>
         )}
 
-        {messagesLoading && messages.length === 0 && (
-          <p style={{ color: "#94a3b8", marginTop: "20px" }}>
-            در حال دریافت پیام‌ها...
-          </p>
+        {error && (
+          <p style={{ color: "#fca5a5", marginTop: "18px" }}>{error}</p>
         )}
 
         {!messagesLoading && !messagesError && messages.length === 0 && (
-          <div
-            style={{
-              background: "#1b2330",
-              border: "1px solid #293647",
-              borderRadius: "13px",
-              padding: "25px",
-              marginTop: "15px",
-              textAlign: "center",
-              color: "#94a3b8",
-            }}
-          >
+          <div style={{
+            background: "#1b2330",
+            border: "1px solid #293647",
+            borderRadius: "13px",
+            padding: "25px",
+            marginTop: "15px",
+            textAlign: "center",
+            color: "#94a3b8",
+          }}>
             هنوز پیامی در صندوق ثبت نشده است.
           </div>
         )}
 
-        <div
-          style={{
-            display: "grid",
-            gap: "14px",
-            marginTop: "16px",
-          }}
-        >
+        <div style={{ display: "grid", gap: "14px", marginTop: "16px" }}>
           {messages.map((message) => {
-            const mediaItems = getMediaItems(message.media);
-
             const senderName = [
               message.first_name,
               message.last_name,
             ].filter(Boolean).join(" ") || "کاربر بدون نام";
 
             return (
-              <article
-                key={message.id}
-                style={{
-                  background: "#1b2330",
-                  border: "1px solid #293647",
-                  borderRadius: "13px",
-                  padding: "18px",
-                  overflowWrap: "anywhere",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: "10px",
-                  }}
-                >
-                  <strong style={{ fontSize: "16px" }}>
-                    {senderName}
-                  </strong>
-
-                  <span
-                    style={{
-                      background: "#263b59",
-                      color: "#bfdbfe",
-                      padding: "6px 10px",
-                      borderRadius: "7px",
-                      fontSize: "12px",
-                    }}
-                  >
+              <article key={message.id} style={{
+                background: "#1b2330",
+                border: "1px solid #293647",
+                borderRadius: "13px",
+                padding: "18px",
+                overflowWrap: "anywhere",
+              }}>
+                <div style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "10px",
+                }}>
+                  <strong style={{ fontSize: "16px" }}>{senderName}</strong>
+                  <span style={{
+                    background: "#263b59",
+                    color: "#bfdbfe",
+                    padding: "6px 10px",
+                    borderRadius: "7px",
+                    fontSize: "12px",
+                  }}>
                     {messageTypeLabel(message.message_type)}
                   </span>
                 </div>
 
-                <p
-                  style={{
-                    color: "#94a3b8",
-                    fontSize: "12px",
-                    lineHeight: 2,
-                    marginBottom: "8px",
-                  }}
-                >
+                <p style={{
+                  color: "#94a3b8",
+                  fontSize: "12px",
+                  lineHeight: 2,
+                  marginBottom: "8px",
+                }}>
                   شناسه: {message.telegram_id}
                   {message.username ? ` | @${message.username}` : ""}
                 </p>
 
-                <p
-                  style={{
-                    color: "#64748b",
-                    fontSize: "12px",
-                    marginTop: 0,
-                  }}
-                >
+                <p style={{ color: "#64748b", fontSize: "12px" }}>
                   زمان دریافت: {formatDate(message.created_at)}
                 </p>
 
                 {message.text_content && (
-                  <div
-                    style={{
-                      background: "#101923",
-                      borderRadius: "9px",
-                      padding: "13px",
-                      marginTop: "12px",
-                      whiteSpace: "pre-wrap",
-                      lineHeight: 2,
-                      fontSize: "14px",
-                    }}
-                  >
+                  <div style={{
+                    background: "#101923",
+                    borderRadius: "9px",
+                    padding: "13px",
+                    marginTop: "12px",
+                    whiteSpace: "pre-wrap",
+                    lineHeight: 2,
+                    fontSize: "14px",
+                  }}>
                     {message.text_content}
                   </div>
                 )}
 
                 {message.caption && (
-                  <div
-                    style={{
-                      background: "#101923",
-                      borderRadius: "9px",
-                      padding: "13px",
-                      marginTop: "12px",
-                      whiteSpace: "pre-wrap",
-                      lineHeight: 2,
-                      fontSize: "14px",
-                    }}
-                  >
+                  <div style={{
+                    background: "#101923",
+                    borderRadius: "9px",
+                    padding: "13px",
+                    marginTop: "12px",
+                    whiteSpace: "pre-wrap",
+                    lineHeight: 2,
+                    fontSize: "14px",
+                  }}>
                     {message.caption}
                   </div>
                 )}
 
-                {mediaItems.map((item, index) => (
-                  <MediaViewer
-                    key={`${item.id}-${index}`}
-                    item={item}
-                  />
+                {message.media?.map((item) => (
+                  <MediaViewer key={item.id} item={item} />
                 ))}
 
-                <div
-                  style={{
-                    marginTop: "14px",
-                    color: "#94a3b8",
-                    fontSize: "12px",
-                  }}
-                >
+                <div style={{
+                  marginTop: "14px",
+                  color: "#94a3b8",
+                  fontSize: "12px",
+                }}>
                   وضعیت پیام: {message.status}
                   {message.reply_to_post_number
                     ? ` | پاسخ به حواشی ${message.reply_to_post_number}`
@@ -842,9 +705,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                       setReplyError("");
                       setReplySuccess("");
                       setReplyText("");
-                      setReplyingTo(
-                        replyingTo === message.id ? null : message.id
-                      );
+                      setReplyingTo(replyingTo === message.id ? null : message.id);
                     }}
                     style={{
                       background: "#174b3d",
@@ -855,30 +716,23 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                       cursor: "pointer",
                     }}
                   >
-                    {replyingTo === message.id
-                      ? "بستن کادر پاسخ"
-                      : "پاسخ خصوصی"}
+                    {replyingTo === message.id ? "بستن کادر پاسخ" : "پاسخ خصوصی"}
                   </button>
 
                   {replyingTo === message.id && (
-                    <div
-                      style={{
-                        marginTop: "12px",
-                        padding: "14px",
-                        background: "#101923",
-                        border: "1px solid #293647",
-                        borderRadius: "10px",
-                      }}
-                    >
-                      <label
-                        htmlFor={`reply-${message.id}`}
-                        style={{
-                          display: "block",
-                          marginBottom: "10px",
-                          color: "#cbd5e1",
-                          fontSize: "13px",
-                        }}
-                      >
+                    <div style={{
+                      marginTop: "12px",
+                      padding: "14px",
+                      background: "#101923",
+                      border: "1px solid #293647",
+                      borderRadius: "10px",
+                    }}>
+                      <label htmlFor={`reply-${message.id}`} style={{
+                        display: "block",
+                        marginBottom: "10px",
+                        color: "#cbd5e1",
+                        fontSize: "13px",
+                      }}>
                         پاسخ به {senderName}
                       </label>
 
@@ -910,16 +764,14 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                         }}
                       />
 
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          flexWrap: "wrap",
-                          gap: "10px",
-                          marginTop: "10px",
-                        }}
-                      >
+                      <div style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "10px",
+                        marginTop: "10px",
+                      }}>
                         <span style={{ color: "#64748b", fontSize: "11px" }}>
                           {replyText.length.toLocaleString("fa-IR")} از ۴۰۹۶
                         </span>
@@ -929,18 +781,14 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                           disabled={!replyText.trim() || replySending}
                           onClick={() => handleSendReply(message.id)}
                           style={{
-                            background:
-                              !replyText.trim() || replySending
-                                ? "#334155"
-                                : "#2563eb",
+                            background: !replyText.trim() || replySending
+                              ? "#334155" : "#2563eb",
                             color: "#fff",
                             border: 0,
                             borderRadius: "8px",
                             padding: "11px 18px",
-                            cursor:
-                              !replyText.trim() || replySending
-                                ? "not-allowed"
-                                : "pointer",
+                            cursor: !replyText.trim() || replySending
+                              ? "not-allowed" : "pointer",
                           }}
                         >
                           {replySending ? "در حال ارسال..." : "ارسال پاسخ در تلگرام"}
@@ -948,14 +796,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                       </div>
 
                       {replyError && (
-                        <p
-                          style={{
-                            color: "#fca5a5",
-                            fontSize: "13px",
-                            marginBottom: 0,
-                            lineHeight: 2,
-                          }}
-                        >
+                        <p style={{
+                          color: "#fca5a5",
+                          fontSize: "13px",
+                          marginBottom: 0,
+                          lineHeight: 2,
+                        }}>
                           {replyError}
                         </p>
                       )}
@@ -968,30 +814,26 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         </div>
 
         {replySuccess && (
-          <p
-            style={{
-              color: "#6ee7b7",
-              background: "#193c32",
-              padding: "12px",
-              borderRadius: "8px",
-              marginTop: "16px",
-              fontSize: "13px",
-            }}
-          >
+          <p style={{
+            color: "#6ee7b7",
+            background: "#193c32",
+            padding: "12px",
+            borderRadius: "8px",
+            marginTop: "16px",
+            fontSize: "13px",
+          }}>
             {replySuccess}
           </p>
         )}
       </section>
 
-      <footer
-        style={{
-          marginTop: "45px",
-          color: "#64748b",
-          borderTop: "1px solid #293241",
-          paddingTop: "18px",
-          fontSize: "12px",
-        }}
-      >
+      <footer style={{
+        marginTop: "45px",
+        color: "#64748b",
+        borderTop: "1px solid #293241",
+        paddingTop: "18px",
+        fontSize: "12px",
+      }}>
         حواشی | سامانه مدیریت مستقل
       </footer>
     </main>
