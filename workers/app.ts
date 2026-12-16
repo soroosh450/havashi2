@@ -42,10 +42,10 @@ type TelegramUpdate = {
 
 const app = new Hono<{ Bindings: Env }>();
 
-// Temporary secret check
+// Temporary diagnostic route
 app.get("/api/check-secret", (c) => {
   return c.json({
-    configured: Boolean(c.env.TELEGRAM_WEBHOOK_SECRET)
+    configured: Boolean(c.env.TELEGRAM_WEBHOOK_SECRET),
   });
 });
 
@@ -77,22 +77,63 @@ app.post("/api/telegram/webhook", async (c) => {
   }
 
   if (
+    !update ||
     !Number.isSafeInteger(update.update_id) ||
     update.update_id < 0
   ) {
     return c.json({ error: "Invalid update_id" }, 400);
   }
 
+  const db = c.env.DB;
+
+  // Claim this update.
+  // New updates and previously failed updates can be claimed.
+  // Processed or currently received updates are ignored.
+  try {
+    const claim = await db
+      .prepare(`
+        INSERT INTO telegram_updates (update_id, status)
+        VALUES (?, 'received')
+        ON CONFLICT(update_id) DO UPDATE SET
+          status = 'received',
+          received_at = CURRENT_TIMESTAMP,
+          processed_at = NULL,
+          error = NULL
+        WHERE telegram_updates.status = 'failed'
+        RETURNING update_id
+      `)
+      .bind(update.update_id)
+      .all<{ update_id: number }>();
+
+    if (!claim.results?.length) {
+      return c.json({
+        ok: true,
+        duplicate: true,
+      });
+    }
+  } catch {
+    return c.json(
+      { error: "Could not register update" },
+      500
+    );
+  }
+
   try {
     const message = update.message;
     const sender = message?.from;
 
-    if (!sender || !message) {
-      await c.env.DB.prepare(`
-        INSERT INTO telegram_updates (update_id, status)
-        VALUES (?, 'processed')
-        ON CONFLICT(update_id) DO NOTHING
-      `).bind(update.update_id).run();
+    // Updates without a regular message are safely acknowledged.
+    if (!message || !sender) {
+      await db
+        .prepare(`
+          UPDATE telegram_updates
+          SET status = 'processed',
+              processed_at = CURRENT_TIMESTAMP,
+              error = NULL
+          WHERE update_id = ?
+        `)
+        .bind(update.update_id)
+        .run();
 
       return c.json({ ok: true });
     }
@@ -128,16 +169,16 @@ app.post("/api/telegram/webhook", async (c) => {
       messageType = "text";
     }
 
-    const statements = [
-      c.env.DB.prepare(`
-        INSERT INTO telegram_updates (update_id, status)
-        VALUES (?, 'received')
-        ON CONFLICT(update_id) DO NOTHING
-      `).bind(update.update_id),
+    const telegramId = String(sender.id);
 
-      c.env.DB.prepare(`
+    const statements = [
+      // Save or update sender information.
+      db.prepare(`
         INSERT INTO users (
-          telegram_id, first_name, last_name, username
+          telegram_id,
+          first_name,
+          last_name,
+          username
         )
         VALUES (?, ?, ?, ?)
         ON CONFLICT(telegram_id) DO UPDATE SET
@@ -145,15 +186,14 @@ app.post("/api/telegram/webhook", async (c) => {
           last_name = excluded.last_name,
           username = excluded.username
       `).bind(
-        String(sender.id),
+        telegramId,
         sender.first_name ?? null,
         sender.last_name ?? null,
         sender.username ?? null
-      )
-    ];
+      ),
 
-    statements.push(
-      c.env.DB.prepare(`
+      // Save the message only if the sender is not blocked.
+      db.prepare(`
         INSERT INTO messages (
           user_id,
           message_type,
@@ -162,7 +202,11 @@ app.post("/api/telegram/webhook", async (c) => {
           telegram_message_id
         )
         SELECT
-          id, ?, ?, ?, ?
+          id,
+          ?,
+          ?,
+          ?,
+          ?
         FROM users
         WHERE telegram_id = ?
           AND is_blocked = 0
@@ -171,13 +215,14 @@ app.post("/api/telegram/webhook", async (c) => {
         message.text ?? null,
         message.caption ?? null,
         message.message_id,
-        String(sender.id)
-      )
-    );
+        telegramId
+      ),
+    ];
 
+    // Save media attached to the newly received message.
     if (media) {
       statements.push(
-        c.env.DB.prepare(`
+        db.prepare(`
           INSERT INTO media (
             message_id,
             file_id,
@@ -189,26 +234,45 @@ app.post("/api/telegram/webhook", async (c) => {
             storage_key
           )
           SELECT
-            m.id, ?, ?, ?, ?, ?, ?, NULL
-          FROM messages m
-          JOIN users u ON u.id = m.user_id
-          WHERE u.telegram_id = ?
-            AND m.telegram_message_id = ?
+            (
+              SELECT MAX(m.id)
+              FROM messages m
+              JOIN users u ON u.id = m.user_id
+              WHERE u.telegram_id = ?
+                AND m.telegram_message_id = ?
+            ),
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            NULL
+          WHERE EXISTS (
+            SELECT 1
+            FROM messages m
+            JOIN users u ON u.id = m.user_id
+            WHERE u.telegram_id = ?
+              AND m.telegram_message_id = ?
+          )
         `).bind(
+          telegramId,
+          message.message_id,
           media.file_id,
           media.file_unique_id ?? null,
           media.file_name ?? null,
           media.mime_type ?? null,
           media.file_size ?? null,
           messageType,
-          String(sender.id),
+          telegramId,
           message.message_id
         )
       );
     }
 
+    // Mark update as processed in the same batch.
     statements.push(
-      c.env.DB.prepare(`
+      db.prepare(`
         UPDATE telegram_updates
         SET status = 'processed',
             processed_at = CURRENT_TIMESTAMP,
@@ -217,10 +281,26 @@ app.post("/api/telegram/webhook", async (c) => {
       `).bind(update.update_id)
     );
 
-    await c.env.DB.batch(statements);
+    // D1 batch executes these statements transactionally.
+    await db.batch(statements);
 
     return c.json({ ok: true });
   } catch {
+    // Allow Telegram retry to process this update again.
+    try {
+      await db
+        .prepare(`
+          UPDATE telegram_updates
+          SET status = 'failed',
+              error = 'Message processing failed'
+          WHERE update_id = ?
+        `)
+        .bind(update.update_id)
+        .run();
+    } catch {
+      // Do not expose internal database errors.
+    }
+
     return c.json(
       { error: "Message processing failed" },
       500
@@ -228,15 +308,18 @@ app.post("/api/telegram/webhook", async (c) => {
   }
 });
 
-// React Router
+// React Router fallback
 app.get("*", (c) => {
   const requestHandler = createRequestHandler(
     () => import("virtual:react-router/server-build"),
-    import.meta.env.MODE,
+    import.meta.env.MODE
   );
 
   return requestHandler(c.req.raw, {
-    cloudflare: { env: c.env, ctx: c.executionCtx },
+    cloudflare: {
+      env: c.env,
+      ctx: c.executionCtx,
+    },
   });
 });
 
