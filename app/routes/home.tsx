@@ -218,6 +218,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [logs, setLogs] = useState<any[]>([]);
   const [reputation, setReputation] = useState<any | null>(null);
   const [leaderboard, setLeaderboard] = useState<any[]>([]);
+  const [leaderboardProfile, setLeaderboardProfile] = useState<any | null>(null);
   const [scoreDrafts, setScoreDrafts] = useState<Record<number, { score: string; decision: string }>>({});
   const [badgeKey, setBadgeKey] = useState("exclusive_report");
   const [badgeTitle, setBadgeTitle] = useState("خبرنگار اختصاصی");
@@ -618,6 +619,18 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   async function loadLeaderboard() {
     const d: any = await api("/api/reputation/leaderboard?limit=100");
     setLeaderboard(d.leaderboard || []);
+  }
+
+  async function openLeaderboardProfile(userId: number) {
+    await action(async () => {
+      const profile: any = await api(`/api/users/${userId}/reputation`);
+      setLeaderboardProfile(profile);
+    });
+  }
+
+  async function openLeaderboardConversation(userId: number) {
+    setTab("messages");
+    await loadConversation(userId);
   }
 
   async function saveScore(messageId: number) {
@@ -1564,13 +1577,49 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                     <div key={u.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderBottom: "1px solid #263442" }}>
                       <strong style={{ color: "#f5d58b", width: 28 }}>#{(i + 1).toLocaleString("fa-IR")}</strong>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <strong>{`خبرنگار ${String(i + 1).padStart(2, "0")}`}</strong>
+                        <button
+                          type="button"
+                          onClick={() => openLeaderboardProfile(Number(u.id))}
+                          style={{ padding: 0, border: 0, background: "transparent", color: "#7db8ff", cursor: "pointer", font: "inherit", fontWeight: 700, textAlign: "right", textDecoration: "underline" }}
+                          title="مشاهده پروفایل خبرنگار"
+                        >
+                          {u.telegram_id || "شناسه ثبت نشده"}
+                        </button>
                         <div style={{ color: "#91a4b7", fontSize: 11 }}>{u.level} · {Number(u.scored_messages || 0).toLocaleString("fa-IR")} گزارش امتیازگرفته</div>
                       </div>
                       <strong>{Number(u.total_score || 0).toLocaleString("fa-IR")} ⭐</strong>
                     </div>
                   ))}
                 </div>
+                {leaderboardProfile && (
+                  <div style={{ ...card, padding: 16, display: "grid", gap: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                      <h3 style={{ margin: 0 }}>پروفایل خبرنگار</h3>
+                      <button style={secondary} onClick={() => setLeaderboardProfile(null)}>بستن</button>
+                    </div>
+                    <strong style={{ fontSize: 18 }}>{leaderboardProfile.user?.telegram_id || "شناسه ثبت نشده"}</strong>
+                    <div style={{ color: "#aebdca", fontSize: 13 }}>
+                      نام: {[leaderboardProfile.user?.first_name, leaderboardProfile.user?.last_name].filter(Boolean).join(" ") || "ثبت نشده"}
+                      {leaderboardProfile.user?.username ? ` · @${leaderboardProfile.user.username}` : ""}
+                    </div>
+                    <div>⭐ مجموع امتیاز: {Number(leaderboardProfile.total_score || 0).toLocaleString("fa-IR")}</div>
+                    <div>🎖 سطح: {leaderboardProfile.level || "—"}</div>
+                    <div>📰 گزارش‌های امتیازگرفته: {Number(leaderboardProfile.scored_messages || 0).toLocaleString("fa-IR")}</div>
+                    <div>
+                      <strong>نشان‌ها</strong>
+                      <div style={{ color: "#aebdca", fontSize: 13, marginTop: 6 }}>
+                        {(leaderboardProfile.badges || []).length
+                          ? leaderboardProfile.badges.map((b: any) => b.title).join(" · ")
+                          : "هنوز نشانی دریافت نکرده است."}
+                      </div>
+                    </div>
+                    <div>
+                      <button style={primary} onClick={() => openLeaderboardConversation(Number(leaderboardProfile.user.id)).catch(e => setError(e.message))}>
+                        باز کردن گفت‌وگو
+                      </button>
+                    </div>
+                  </div>
+                )}
               </section>
             )}
 
