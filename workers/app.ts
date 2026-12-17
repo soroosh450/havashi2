@@ -307,32 +307,77 @@ app.post("/api/auth/logout", async c => {
   });
 });
 
-// Inbox
+// Inbox - grouped media loading to avoid sequential per-message database queries
 app.get("/api/messages",async c=>{
-  const admin=await requireAdmin(c.env.DB,c.req.raw); if(!admin) return jsonError("Unauthorized",401);
-  const status=c.req.query("status"), search=c.req.query("q"), from=c.req.query("from"), to=c.req.query("to"), userId=c.req.query("user_id");
-  const limit=Math.min(Math.max(Number(c.req.query("limit")||50),1),100), offset=Math.max(Number(c.req.query("offset")||0),0);
-  let sql=`SELECT m.*,u.telegram_id,u.first_name,u.last_name,u.username,u.is_blocked,
-    (SELECT COUNT(*) FROM message_replies r WHERE r.original_message_id=m.id) reply_count,
-    (SELECT COUNT(*) FROM media x WHERE x.message_id=m.id) media_count
-    FROM messages m JOIN users u ON u.id=m.user_id WHERE 1=1`;
+  const admin=await requireAdmin(c.env.DB,c.req.raw);
+  if(!admin)return jsonError("Unauthorized",401);
+
+  const status=c.req.query("status");
+  const search=c.req.query("q");
+  const from=c.req.query("from");
+  const to=c.req.query("to");
+  const userId=c.req.query("user_id");
+  const limit=Math.min(Math.max(Number(c.req.query("limit")||50),1),100);
+  const offset=Math.max(Number(c.req.query("offset")||0),0);
+
+  let where=" WHERE 1=1";
   const values:unknown[]=[];
-  if(status){sql+=" AND m.status=?";values.push(status);}
-  if(userId){sql+=" AND m.user_id=?";values.push(Number(userId));}
-  if(search){sql+=" AND (m.text_content LIKE ? OR m.caption LIKE ? OR u.username LIKE ? OR u.first_name LIKE ? OR u.telegram_id LIKE ?)";const t=`%${search}%`;values.push(t,t,t,t,t);}
-  if(from){sql+=" AND datetime(m.created_at)>=datetime(?)";values.push(from);}
-  if(to){sql+=" AND datetime(m.created_at)<=datetime(?)";values.push(to);}
-  sql+=" ORDER BY m.id DESC LIMIT ? OFFSET ?";values.push(limit,offset);
-  const result=await c.env.DB.prepare(sql).bind(...values).all();
-  const messages=result.results||[];
-  for(const item of messages as any[]){
-    const media=await c.env.DB.prepare("SELECT id,file_name,mime_type,file_size,media_type FROM media WHERE message_id=?")
-      .bind(item.id).all();
-    item.media=media.results||[];
+  if(status){where+=" AND m.status=?";values.push(status);}
+  if(userId){where+=" AND m.user_id=?";values.push(Number(userId));}
+  if(search){
+    where+=" AND (m.text_content LIKE ? OR m.caption LIKE ? OR u.username LIKE ? OR u.first_name LIKE ? OR u.telegram_id LIKE ?)";
+    const term=`%${search}%`;
+    values.push(term,term,term,term,term);
   }
-  const total=await c.env.DB.prepare(`SELECT COUNT(*) total FROM messages m JOIN users u ON u.id=m.user_id WHERE 1=1
-    ${status?"AND m.status=?":""} ${userId?"AND m.user_id=?":""}`).bind(...[...(status?[status]:[]),...(userId?[Number(userId)]:[])]).first<any>();
-  return jsonSuccess({messages,limit,offset,total:total?.total||0,has_more:messages.length===limit});
+  if(from){where+=" AND datetime(m.created_at)>=datetime(?)";values.push(from);}
+  if(to){where+=" AND datetime(m.created_at)<=datetime(?)";values.push(to);}
+
+  const messageSql=`
+    SELECT m.*,u.telegram_id,u.first_name,u.last_name,u.username,u.is_blocked,
+      (SELECT COUNT(*) FROM message_replies r WHERE r.original_message_id=m.id) reply_count,
+      (SELECT COUNT(*) FROM media x WHERE x.message_id=m.id) media_count
+    FROM messages m
+    JOIN users u ON u.id=m.user_id
+    ${where}
+    ORDER BY m.id DESC
+    LIMIT ? OFFSET ?
+  `;
+
+  const [result,total]=await Promise.all([
+    c.env.DB.prepare(messageSql).bind(...values,limit,offset).all(),
+    c.env.DB.prepare(`SELECT COUNT(*) total FROM messages m JOIN users u ON u.id=m.user_id ${where}`)
+      .bind(...values).first<any>()
+  ]);
+
+  const messages=(result.results||[]) as any[];
+  if(messages.length){
+    const ids=messages.map(item=>item.id);
+    const marks=ids.map(()=>"?").join(",");
+    const mediaResult=await c.env.DB.prepare(`
+      SELECT id,message_id,file_name,mime_type,file_size,media_type
+      FROM media
+      WHERE message_id IN (${marks})
+      ORDER BY id ASC
+    `).bind(...ids).all();
+
+    const mediaByMessage=new Map<number,any[]>();
+    for(const item of (mediaResult.results||[]) as any[]){
+      const list=mediaByMessage.get(item.message_id)||[];
+      list.push(item);
+      mediaByMessage.set(item.message_id,list);
+    }
+    for(const message of messages){
+      message.media=mediaByMessage.get(message.id)||[];
+    }
+  }
+
+  return jsonSuccess({
+    messages,
+    limit,
+    offset,
+    total:total?.total||0,
+    has_more:messages.length===limit
+  });
 });
 
 app.get("/api/messages/:id",async c=>{
