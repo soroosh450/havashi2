@@ -27,6 +27,9 @@ type Message = {
   media?: MediaItem[];
   reply_count?: number;
   media_count?: number;
+  awarded_score?: number;
+  score_decision?: string | null;
+  user_total_score?: number;
 };
 type Reply = {
   id: number;
@@ -41,6 +44,7 @@ type Detail = {
   replies: Reply[];
   reviews: any[];
   publication: any | null;
+  scoreHistory?: any[];
 };
 
 export function meta({}: Route.MetaArgs) {
@@ -184,6 +188,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const pollingRef = useRef(false);
   const latestSeenRef = useRef(0);
   const activeUserRef = useRef<number | null>(null);
+  const unreadBoundaryRef = useRef<number | null>(null);
+  const [unreadBoundaryId, setUnreadBoundaryId] = useState<number | null>(null);
 
   const [offset, setOffset] = useState(0);
   const [status, setStatus] = useState("");
@@ -212,6 +218,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   const [publications, setPublications] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
+  const [clubData, setClubData] = useState<any>({ leaderboard: [], badges: [], milestones: [], badge_catalog: [] });
+  const [scoreDrafts, setScoreDrafts] = useState<Record<number, { score: number; decision: string }>>({});
+  const [badgeDrafts, setBadgeDrafts] = useState<Record<number, string>>({});
 
   const owner = admin?.role === "owner";
 
@@ -234,17 +243,37 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     if (latestSeenRef.current === 0) latestSeenRef.current = newest;
   }, [offset, status, query, from, to]);
 
-  // دریافت تاریخچه کامل گفتگو با یک درخواست به Worker
+  // دریافت تاریخچه، ثبت خوانده‌شدن پیام‌های جدید و نگه‌داشتن جداکننده در همین نشست گفتگو
   const loadConversation = useCallback(async (userId: number, preferredId?: number) => {
-    const result: any = await api(`/api/users/${userId}/conversation`);
+    if (activeUserRef.current !== userId) {
+      unreadBoundaryRef.current = null;
+      setUnreadBoundaryId(null);
+    }
 
-    const details: Detail[] = (result.conversation || []).map((item: any) => ({
+    const result: any = await api(`/api/users/${userId}/conversation`);
+    let details: Detail[] = (result.conversation || []).map((item: any) => ({
       message: item.message,
       media: item.media || [],
       replies: item.replies || [],
       reviews: item.reviews || [],
-      publication: item.publication || null
+      publication: item.publication || null,
+      scoreHistory: item.scoreHistory || []
     }));
+
+    const firstUnread = details.find(x => x.message.status === "new")?.message.id ?? null;
+    if (firstUnread !== null && unreadBoundaryRef.current === null) {
+      unreadBoundaryRef.current = firstUnread;
+      setUnreadBoundaryId(firstUnread);
+    }
+
+    if (firstUnread !== null) {
+      await api(`/api/users/${userId}/mark-read`, { method: "POST" });
+      details = details.map(item => item.message.status === "new"
+        ? { ...item, message: { ...item.message, status: "read" } }
+        : item
+      );
+      await loadMessages().catch(() => {});
+    }
 
     setThread(details);
     activeUserRef.current = userId;
@@ -256,7 +285,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
     setDetail(selected);
     setDetailId(selected?.message.id ?? null);
-  }, []);
+  }, [loadMessages]);
 
   const loadDetail = useCallback(async (id: number) => {
     const d: any = await api(`/api/messages/${id}`);
@@ -283,6 +312,11 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     setPublications(p.publications || []);
     setLogs(l.logs || []);
   }, [owner]);
+
+  const loadClubData = useCallback(async () => {
+    const d: any = await api("/api/club/leaderboard");
+    setClubData(d);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -339,13 +373,27 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         if (activeUser !== null) {
           const conversation: any = await api(`/api/users/${activeUser}/conversation`);
           if (!cancelled) {
-            const details: Detail[] = (conversation.conversation || []).map((item: any) => ({
+            let details: Detail[] = (conversation.conversation || []).map((item: any) => ({
               message: item.message,
               media: item.media || [],
               replies: item.replies || [],
               reviews: item.reviews || [],
-              publication: item.publication || null
+              publication: item.publication || null,
+              scoreHistory: item.scoreHistory || []
             }));
+            const firstUnread = details.find(x => x.message.status === "new")?.message.id ?? null;
+            if (firstUnread !== null) {
+              if (unreadBoundaryRef.current === null) {
+                unreadBoundaryRef.current = firstUnread;
+                setUnreadBoundaryId(firstUnread);
+              }
+              await api(`/api/users/${activeUser}/mark-read`, { method: "POST" });
+              details = details.map(item => item.message.status === "new"
+                ? { ...item, message: { ...item.message, status: "read" } }
+                : item
+              );
+              await loadMessages().catch(() => {});
+            }
             setThread(details);
             setDetail(current =>
               details.find(x => x.message.id === current?.message.id) || details[details.length - 1] || null
@@ -366,7 +414,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
     const timer = window.setInterval(poll, 7000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [admin, tab, offset, status, query, from, to]);
+  }, [admin, tab, offset, status, query, from, to, loadMessages]);
 
   useEffect(() => {
     if (admin && tab === "users") {
@@ -379,6 +427,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       loadOwnerData().catch(e => setError(e.message));
     }
   }, [admin, tab, loadOwnerData]);
+
+  useEffect(() => {
+    if (admin && tab === "club") {
+      loadClubData().catch(e => setError(e.message));
+    }
+  }, [admin, tab, loadClubData]);
 
   async function enableNotifications() {
     if (!("Notification" in window)) {
@@ -423,6 +477,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       setThread([]);
       setDetail(null);
       activeUserRef.current = null;
+      unreadBoundaryRef.current = null;
+      setUnreadBoundaryId(null);
       latestSeenRef.current = 0;
     }
   }
@@ -536,6 +592,40 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     });
   }
 
+  async function scoreMessage(id: number) {
+    const item = thread.find(x => x.message.id === id);
+    if (!item) return;
+    const draft = scoreDrafts[id] || {
+      score: Number(item.message.awarded_score || 0),
+      decision: item.message.score_decision || "unused"
+    };
+    await action(async () => {
+      const d: any = await api(`/api/messages/${id}/score`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft)
+      });
+      await loadConversation(item.message.user_id, id);
+      await loadMessages();
+      await loadClubData();
+      setNotice(`امتیاز ${draft.score} ثبت شد. مجموع امتیاز کاربر: ${d.total}`);
+    });
+  }
+
+  async function awardBadge(userId: number) {
+    const badgeKey = badgeDrafts[userId];
+    if (!badgeKey) return;
+    await action(async () => {
+      await api(`/api/users/${userId}/badges`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ badge_key: badgeKey })
+      });
+      await loadClubData();
+      setNotice("نشان افتخاری اعطا و به کاربر اطلاع داده شد.");
+    });
+  }
+
   async function blockUser(id: number, blocked: boolean) {
     await action(async () => {
       await api(`/api/users/${id}/block`, {
@@ -600,6 +690,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const nav = [
     ["messages", "گفتگوها", "messages"],
     ["users", "کاربران", "users"],
+    ["club", "باشگاه خبرنگاران", "club"],
     ...(owner
       ? [
           ["admins", "مدیران", "admins"],
@@ -715,6 +806,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const icons: Record<string, string> = {
     messages: "▤",
     users: "♙",
+    club: "🏆",
     admins: "♧",
     archive: "▣",
     activity: "◷",
@@ -885,6 +977,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                 setThread([]);
                 setDetailId(null);
                 activeUserRef.current = null;
+                unreadBoundaryRef.current = null;
+                setUnreadBoundaryId(null);
                 setError("");
                 setNotice("");
               }}
@@ -1013,6 +1107,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                         <div style={{ fontSize: 10, color: m.status === "new" ? "#62b8f4" : "#8296a9", marginTop: 5 }}>
                           {label(m.status)}
                           {m.username ? ` · @${m.username}` : ""}
+                          <span style={{ color: "#e7bd65", marginRight: 7 }}>🏆 {Number(m.user_total_score || 0).toLocaleString("fa-IR")}</span>
                         </div>
                       </div>
                     </button>
@@ -1064,6 +1159,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                           setThread([]);
                           setDetailId(null);
                           activeUserRef.current = null;
+                          unreadBoundaryRef.current = null;
+                          setUnreadBoundaryId(null);
                         }}
                       >
                         ‹
@@ -1078,6 +1175,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                         <div style={{ fontSize: 11, color: "#91a4b7", marginTop: 4 }}>
                           {activeMessage?.username ? `@${activeMessage.username} · ` : ""}
                           {activeMessage?.telegram_id}
+                          <span style={{ color: "#e7bd65", marginRight: 9 }}> · 🏆 {Number(activeMessage?.user_total_score || 0).toLocaleString("fa-IR")} امتیاز</span>
                         </div>
                       </div>
                     </div>
@@ -1122,6 +1220,13 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
                     {thread.map(item => (
                       <div className="hv-messagegroup" key={item.message.id}>
+                        {unreadBoundaryId === item.message.id && (
+                          <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "14px 0 10px", color: "#75bdf0", fontSize: 12, fontWeight: 700 }}>
+                            <span style={{ flex: 1, height: 1, background: "#347da8" }} />
+                            <span>پیام‌های جدید</span>
+                            <span style={{ flex: 1, height: 1, background: "#347da8" }} />
+                          </div>
+                        )}
                         <div className="hv-day">
                           {date(item.message.created_at)} · پیام دریافتی #{item.message.id}
                         </div>
@@ -1163,6 +1268,40 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                             سوابق بررسی: {item.reviews.map((r: any) => label(r.decision)).join("، ")}
                           </div>
                         )}
+
+                        <div style={{ background: "#17212b", border: "1px solid #344454", borderRadius: 10, padding: 10, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, maxWidth: 560 }}>
+                          <strong style={{ fontSize: 12, color: "#e7bd65" }}>⭐ امتیاز این پیام</strong>
+                          <select
+                            style={{ ...field, width: 100, padding: 8 }}
+                            value={String(scoreDrafts[item.message.id]?.score ?? item.message.awarded_score ?? 0)}
+                            onChange={e => setScoreDrafts(prev => ({ ...prev, [item.message.id]: {
+                              score: Number(e.target.value),
+                              decision: prev[item.message.id]?.decision || item.message.score_decision || "unused"
+                            }}))}
+                          >
+                            {Array.from({ length: 11 }, (_, n) => <option key={n} value={n}>{n} از ۱۰</option>)}
+                          </select>
+                          <select
+                            style={{ ...field, width: 160, padding: 8 }}
+                            value={scoreDrafts[item.message.id]?.decision ?? item.message.score_decision ?? "unused"}
+                            onChange={e => setScoreDrafts(prev => ({ ...prev, [item.message.id]: {
+                              score: prev[item.message.id]?.score ?? Number(item.message.awarded_score || 0),
+                              decision: e.target.value
+                            }}))}
+                          >
+                            <option value="unused">استفاده‌نشد</option>
+                            <option value="published">انتشار مستقیم</option>
+                            <option value="analysis">پست تحلیلی</option>
+                          </select>
+                          <button style={primary} disabled={busy} onClick={() => scoreMessage(item.message.id)}>
+                            {item.message.score_decision ? "ثبت اصلاح امتیاز" : "ثبت امتیاز و اطلاع به کاربر"}
+                          </button>
+                          {item.message.score_decision && <small style={{ color: "#91a4b7" }}>امتیاز فعلی: {Number(item.message.awarded_score || 0)} · {item.message.score_decision === "published" ? "انتشار مستقیم" : item.message.score_decision === "analysis" ? "پست تحلیلی" : "استفاده‌نشد"}</small>}
+                          {!!item.scoreHistory?.length && <div style={{ width: "100%", borderTop: "1px solid #344454", paddingTop: 7, marginTop: 3, display: "grid", gap: 5 }}>
+                            <small style={{ color: "#91a4b7" }}>سوابق تغییر امتیاز:</small>
+                            {item.scoreHistory.slice(0, 5).map((h: any) => <small key={h.id} style={{ color: "#91a4b7" }}>مدیر {h.admin_telegram_id} · {h.previous_score} ← {h.new_score} امتیاز · {date(h.created_at)}</small>)}
+                          </div>}
+                        </div>
 
                         {item.message.status === "needs_review" && (
                           <div style={{ display: "flex", flexDirection: "column", gap: 7, maxWidth: 420 }}>
@@ -1386,6 +1525,54 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                     {JSON.stringify(selectedUser, null, 2)}
                   </pre>
                 )}
+              </section>
+            )}
+
+            {tab === "club" && (
+              <section style={{ display: "grid", gap: 14, maxWidth: 1050 }}>
+                <div style={{ ...card, padding: 18 }}>
+                  <div className="hv-row" style={{ justifyContent: "space-between" }}>
+                    <div>
+                      <h3 style={{ margin: "0 0 6px" }}>🏆 باشگاه خبرنگاران حواشی</h3>
+                      <p style={{ color: "#91a4b7", margin: 0, fontSize: 13 }}>امتیازها از مجموع امتیاز نهایی پیام‌ها محاسبه می‌شوند. نشان‌های ویژه با تأیید مدیر اعطا می‌شوند.</p>
+                    </div>
+                    <button style={secondary} onClick={() => loadClubData().catch(e => setError(e.message))}>به‌روزرسانی</button>
+                  </div>
+                </div>
+                <div style={{ ...card, padding: 16 }}>
+                  <h3 style={{ marginTop: 0 }}>رتبه‌بندی مشارکت‌کنندگان</h3>
+                  {clubData.leaderboard?.length ? clubData.leaderboard.map((u: any, index: number) => {
+                    const userBadges = (clubData.badges || []).filter((b: any) => b.user_id === u.id);
+                    const userMilestones = (clubData.milestones || []).filter((m: any) => m.user_id === u.id);
+                    return (
+                      <div key={u.id} style={{ borderTop: "1px solid #263442", padding: "14px 0", display: "grid", gap: 9 }}>
+                        <div className="hv-row" style={{ justifyContent: "space-between" }}>
+                          <strong>{index + 1}. {[u.first_name, u.last_name].filter(Boolean).join(" ") || "بدون نام"} {u.username ? `· @${u.username}` : ""}</strong>
+                          <strong style={{ color: "#e7bd65" }}>🏆 {Number(u.total_score).toLocaleString("fa-IR")} امتیاز</strong>
+                        </div>
+                        <small style={{ color: "#91a4b7" }}>امتیاز این ماه: {Number(u.monthly_score).toLocaleString("fa-IR")} · پیام‌های امتیازگرفته: {u.scored_messages} · سطح: {u.total_score >= 500 ? "سفیر حواشی" : u.total_score >= 300 ? "خبرنگار ویژه" : u.total_score >= 200 ? "خبرنگار فعال" : u.total_score >= 100 ? "خبرنگار حواشی" : "همراه حواشی"}</small>
+                        <div className="hv-row">
+                          {userMilestones.map((m: any) => <span key={m.milestone} style={{ background: "#3b3320", color: "#f3d78e", borderRadius: 20, padding: "4px 8px", fontSize: 11 }}>{m.title}</span>)}
+                          {userBadges.map((b: any) => <span key={b.badge_key} title={b.description} style={{ background: "#263746", color: "#b9dcf4", borderRadius: 20, padding: "4px 8px", fontSize: 11 }}>🏅 {b.title}</span>)}
+                        </div>
+                        <div className="hv-row">
+                          <select style={{ ...field, width: 230 }} value={badgeDrafts[u.id] || ""} onChange={e => setBadgeDrafts(prev => ({ ...prev, [u.id]: e.target.value }))}>
+                            <option value="">اعطای نشان ویژه...</option>
+                            {(clubData.badge_catalog || []).map((b: any) => <option key={b.key} value={b.key}>{b.title} — {b.description}</option>)}
+                          </select>
+                          <button style={secondary} disabled={!badgeDrafts[u.id] || busy} onClick={() => awardBadge(u.id)}>اعطای نشان و اطلاع به کاربر</button>
+                          <button style={secondary} onClick={() => { setTab("messages"); loadConversation(u.id).catch(e => setError(e.message)); }}>گفتگو</button>
+                        </div>
+                      </div>
+                    );
+                  }) : <p style={{ color: "#91a4b7" }}>هنوز امتیازی ثبت نشده است. بعد از امتیازدهی به اولین پیام، رتبه‌بندی اینجا نمایش داده می‌شود.</p>}
+                </div>
+                <div style={{ ...card, padding: 16 }}>
+                  <h3 style={{ marginTop: 0 }}>راهنمای نشان‌های مخفی</h3>
+                  <div style={{ display: "grid", gap: 8 }}>
+                    {(clubData.badge_catalog || []).map((b: any) => <div key={b.key} style={{ borderTop: "1px solid #263442", paddingTop: 9 }}><strong>🏅 {b.title}</strong><div style={{ color: "#91a4b7", fontSize: 12, marginTop: 4 }}>{b.description}</div></div>)}
+                  </div>
+                </div>
               </section>
             )}
 
