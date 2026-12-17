@@ -1,3 +1,4 @@
+
 import { Hono } from "hono";
 import { createRequestHandler } from "react-router";
 
@@ -216,50 +217,96 @@ app.post("/api/telegram/webhook", async c => {
 
 // Authentication
 app.post("/api/auth/login", async c => {
-  if (!checkOrigin(c.req.raw)) return jsonError("Invalid origin",403);
+  if (!checkOrigin(c.req.raw)) return jsonError("Invalid origin", 403);
+
   const body = await c.req.json<{telegram_id?:string;code?:string}>().catch(()=>({}));
   const telegramId = normalizeDigits(String(body.telegram_id||"").trim());
   const code = normalizeDigits(String(body.code||"").trim());
-  if (!/^\d{5,20}$/.test(telegramId) || !/^\d{6}$/.test(code)) return jsonError("شناسه تلگرام یا کد ورود نامعتبر است.");
-  const admin = await c.env.DB.prepare("SELECT telegram_id,role FROM admins WHERE telegram_id=? AND is_active=1")
-    .bind(telegramId).first<any>();
+
+  if (!/^\d{5,20}$/.test(telegramId) || !/^\d{6}$/.test(code))
+    return jsonError("شناسه تلگرام یا کد ورود نامعتبر است.");
+
+  const admin = await c.env.DB.prepare(
+    "SELECT telegram_id,role FROM admins WHERE telegram_id=? AND is_active=1"
+  ).bind(telegramId).first<any>();
+
   if (!admin) return jsonError("دسترسی مجاز نیست.",403);
-  const login = await c.env.DB.prepare("SELECT code_hash,expires_at,attempts FROM login_codes WHERE telegram_id=?")
-    .bind(telegramId).first<any>();
+
+  const login = await c.env.DB.prepare(
+    "SELECT code_hash,expires_at,attempts FROM login_codes WHERE telegram_id=?"
+  ).bind(telegramId).first<any>();
+
   if (!login) return jsonError("کد ورود پیدا نشد.");
+
   if (login.attempts >= 5 || new Date(login.expires_at).getTime() < Date.now()) {
-    await c.env.DB.prepare("DELETE FROM login_codes WHERE telegram_id=?").bind(telegramId).run();
+    await c.env.DB.prepare("DELETE FROM login_codes WHERE telegram_id=?")
+      .bind(telegramId).run();
     return jsonError("کد منقضی شده است. دوباره /login بفرستید.");
   }
+
   const hash = await sha256(code);
+
   if (hash !== login.code_hash) {
-    await c.env.DB.prepare("UPDATE login_codes SET attempts=attempts+1 WHERE telegram_id=? AND attempts<5")
-      .bind(telegramId).run();
+    await c.env.DB.prepare(
+      "UPDATE login_codes SET attempts=attempts+1 WHERE telegram_id=? AND attempts<5"
+    ).bind(telegramId).run();
     return jsonError("کد ورود اشتباه است.");
   }
-  const consumed = await c.env.DB.prepare("DELETE FROM login_codes WHERE telegram_id=? AND code_hash=?")
-    .bind(telegramId, login.code_hash).run();
+
+  const consumed = await c.env.DB.prepare(
+    "DELETE FROM login_codes WHERE telegram_id=? AND code_hash=?"
+  ).bind(telegramId, login.code_hash).run();
+
   if (!consumed.meta.changes) return jsonError("کد قبلاً استفاده شده است.");
+
   const sessionId = randomId();
   const expiry = new Date(Date.now()+SESSION_DAYS*86400000).toISOString();
-  await c.env.DB.prepare("INSERT INTO admin_sessions(id,telegram_id,expires_at) VALUES (?,?,?)")
-    .bind(sessionId,telegramId,expiry).run();
+
+  await c.env.DB.prepare(
+    "INSERT INTO admin_sessions(id,telegram_id,expires_at) VALUES (?,?,?)"
+  ).bind(sessionId,telegramId,expiry).run();
+
   await audit(c.env.DB,telegramId,"login","ورود به پنل");
-  c.header("Set-Cookie",setSessionCookie(sessionId));
-  return jsonSuccess({admin:{telegram_id:telegramId,role:admin.role}});
+
+  return new Response(JSON.stringify({
+    success: true,
+    admin: { telegram_id: telegramId, role: admin.role }
+  }), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Set-Cookie": setSessionCookie(sessionId),
+      "Cache-Control": "no-store"
+    }
+  });
 });
+
 app.get("/api/auth/me", async c => {
   const admin=await requireAdmin(c.env.DB,c.req.raw);
   if(!admin) return jsonError("Unauthorized",401);
   return jsonSuccess({admin});
 });
+
 app.post("/api/auth/logout", async c => {
-  if(!checkOrigin(c.req.raw)) return jsonError("Invalid origin",403);
-  const token=getCookie(c.req.raw,COOKIE_NAME);
-  if(token) await c.env.DB.prepare("DELETE FROM admin_sessions WHERE id=?").bind(token).run();
-  c.header("Set-Cookie",clearSessionCookie());
-  return jsonSuccess();
+  if (!checkOrigin(c.req.raw)) return jsonError("Invalid origin",403);
+
+  const token = getCookie(c.req.raw,COOKIE_NAME);
+
+  if (token) {
+    await c.env.DB.prepare("DELETE FROM admin_sessions WHERE id=?")
+      .bind(token).run();
+  }
+
+  return new Response(JSON.stringify({success:true}), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Set-Cookie": clearSessionCookie(),
+      "Cache-Control": "no-store"
+    }
+  });
 });
+
 // Inbox
 app.get("/api/messages",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw); if(!admin) return jsonError("Unauthorized",401);
@@ -287,6 +334,7 @@ app.get("/api/messages",async c=>{
     ${status?"AND m.status=?":""} ${userId?"AND m.user_id=?":""}`).bind(...[...(status?[status]:[]),...(userId?[Number(userId)]:[])]).first<any>();
   return jsonSuccess({messages,limit,offset,total:total?.total||0,has_more:messages.length===limit});
 });
+
 app.get("/api/messages/:id",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
   const id=Number(c.req.param("id"));if(!Number.isInteger(id)||id<1)return jsonError("Invalid ID");
@@ -308,6 +356,7 @@ app.get("/api/messages/:id",async c=>{
   for(const reply of replies.results as any[]||[]) reply.media=replyMedia.filter(x=>x.reply_id===reply.id);
   return jsonSuccess({message,media:media.results||[],replies:replies.results||[],reviews:reviews.results||[],publication:publication||null});
 });
+
 app.patch("/api/messages/:id/status",async c=>{
   if(!checkOrigin(c.req.raw))return jsonError("Invalid origin",403);
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
@@ -317,6 +366,7 @@ app.patch("/api/messages/:id/status",async c=>{
   if(!r.meta.changes)return jsonError("Message not found",404);
   await audit(c.env.DB,admin.telegram_id,"message_status",`${id}: ${body.status}`);return jsonSuccess();
 });
+
 app.post("/api/messages/:id/review",async c=>{
   if(!checkOrigin(c.req.raw))return jsonError("Invalid origin",403);
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
@@ -347,6 +397,7 @@ app.post("/api/messages/:id/reply",async c=>{
   await audit(c.env.DB,admin.telegram_id,"text_reply",`message=${id}`);
   return jsonSuccess({reply_id:inserted.meta.last_row_id,telegram_message_id:sent.result.message_id});
 });
+
 app.post("/api/messages/:id/reply-media",async c=>{
   if(!checkOrigin(c.req.raw))return jsonError("Invalid origin",403);
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
@@ -375,6 +426,7 @@ app.post("/api/messages/:id/reply-media",async c=>{
   await audit(c.env.DB,admin.telegram_id,"media_reply",`message=${id}`);
   return jsonSuccess({reply_id:replyId,telegram_message_id:resultMessage.message_id});
 });
+
 // Protected Telegram media streaming
 async function streamTelegramFile(env:Env,fileId:string,mime:string|null,name:string|null){
   const info=await telegramApi<{file_path?:string}>(env,"getFile",{file_id:fileId});
@@ -388,6 +440,7 @@ async function streamTelegramFile(env:Env,fileId:string,mime:string|null,name:st
   if(name){const safe=String(name).replace(/["\\\r\n]/g,"_");headers.set("Content-Disposition",`inline; filename="${safe}"`);}
   return new Response(response.body,{status:200,headers});
 }
+
 app.get("/api/media/:id",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
   const id=Number(c.req.param("id"));if(!Number.isInteger(id))return jsonError("Invalid ID");
@@ -395,6 +448,7 @@ app.get("/api/media/:id",async c=>{
   if(!media)return jsonError("Media not found",404);
   return streamTelegramFile(c.env,media.file_id,media.mime_type,media.file_name);
 });
+
 app.get("/api/reply-media/:id",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
   const id=Number(c.req.param("id"));if(!Number.isInteger(id))return jsonError("Invalid ID");
@@ -413,6 +467,7 @@ app.get("/api/users",async c=>{
   const [result,count]=await Promise.all([c.env.DB.prepare(sql).bind(...values).all(),c.env.DB.prepare("SELECT COUNT(*) total FROM users").first<any>()]);
   return jsonSuccess({users:result.results||[],total:count?.total||0,limit,offset});
 });
+
 app.get("/api/users/:id",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
   const id=Number(c.req.param("id"));if(!Number.isInteger(id))return jsonError("Invalid ID");
@@ -421,6 +476,7 @@ app.get("/api/users/:id",async c=>{
   const messages=await c.env.DB.prepare("SELECT id,message_type,text_content,caption,status,created_at FROM messages WHERE user_id=? ORDER BY id DESC LIMIT 50").bind(id).all();
   return jsonSuccess({user,messages:messages.results||[]});
 });
+
 app.patch("/api/users/:id/block",async c=>{
   if(!checkOrigin(c.req.raw))return jsonError("Invalid origin",403);
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
@@ -437,6 +493,7 @@ app.get("/api/admins",async c=>{
   const result=await c.env.DB.prepare("SELECT telegram_id,role,is_active,created_at FROM admins ORDER BY role,created_at").all();
   return jsonSuccess({admins:result.results||[]});
 });
+
 app.post("/api/admins",async c=>{
   if(!checkOrigin(c.req.raw))return jsonError("Invalid origin",403);
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);if(!isOwner(admin))return jsonError("Owner only",403);
@@ -446,6 +503,7 @@ app.post("/api/admins",async c=>{
   await c.env.DB.prepare("INSERT INTO admins(telegram_id,role,is_active) VALUES (?,'admin',1)").bind(id).run();
   await audit(c.env.DB,admin.telegram_id,"admin_add",id);return jsonSuccess();
 });
+
 app.patch("/api/admins/:telegramId",async c=>{
   if(!checkOrigin(c.req.raw))return jsonError("Invalid origin",403);
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);if(!isOwner(admin))return jsonError("Owner only",403);
@@ -476,12 +534,14 @@ app.post("/api/messages/:id/register-publication",async c=>{
   await audit(c.env.DB,admin.telegram_id,"manual_publication_registered",`message=${id}, post=${publication.post_number}`);
   return jsonSuccess({manual:true,post_number:publication.post_number,published_at:publication.published_at,note:"فقط ثبت انتشار دستی؛ هیچ پیامی به کانال ارسال نمی‌شود."});
 });
+
 app.get("/api/publications",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);
   const result=await c.env.DB.prepare(`SELECT p.post_number,p.published_at,m.id message_id,m.text_content,m.caption,m.message_type,u.telegram_id,u.first_name,u.username
     FROM published_posts p JOIN messages m ON m.id=p.message_id JOIN users u ON u.id=m.user_id ORDER BY p.post_number DESC LIMIT 200`).all();
   return jsonSuccess({publications:result.results||[]});
 });
+
 app.get("/api/admin-logs",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);if(!isOwner(admin))return jsonError("Owner only",403);
   const limit=Math.min(Math.max(Number(c.req.query("limit")||100),1),200);
@@ -495,6 +555,7 @@ function csvEscape(value:unknown){
   if(/^[\s]*[=+\-@]/.test(s))s="'"+s;
   return `"${s.replace(/"/g,'""')}"`;
 }
+
 app.get("/api/export",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);if(!admin)return jsonError("Unauthorized",401);if(!isOwner(admin))return jsonError("Owner only",403);
   const format=c.req.query("format")||"json";
@@ -526,4 +587,5 @@ app.get("*",async c=>{
   const handler=createRequestHandler(()=>import("virtual:react-router/server-build"),import.meta.env.MODE);
   return handler(c.req.raw,{cloudflare:{env:c.env,ctx:c.executionCtx}});
 });
+
 export default app;
