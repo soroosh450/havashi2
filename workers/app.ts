@@ -24,7 +24,7 @@ type TelegramApiResult<T> = { ok: boolean; result?: T; description?: string };
 
 const app = new Hono<{ Bindings: Env }>();
 const COOKIE_NAME = "havashi_session";
-const SESSION_DAYS = 7;
+const SESSION_DAYS = 1;
 const LOGIN_CODE_MINUTES = 5;
 const MAX_REPLY_LENGTH = 4096;
 const MAX_MEDIA_SIZE = 20 * 1024 * 1024;
