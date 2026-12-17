@@ -24,12 +24,11 @@ type Message = {
   last_name: string | null;
   username: string | null;
   is_blocked?: number;
+  reputation_score?: number | null;
+  reputation_decision?: string | null;
   media?: MediaItem[];
   reply_count?: number;
   media_count?: number;
-  awarded_score?: number;
-  score_decision?: string | null;
-  user_total_score?: number;
 };
 type Reply = {
   id: number;
@@ -44,7 +43,6 @@ type Detail = {
   replies: Reply[];
   reviews: any[];
   publication: any | null;
-  scoreHistory?: any[];
 };
 
 export function meta({}: Route.MetaArgs) {
@@ -218,9 +216,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   const [publications, setPublications] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
-  const [clubData, setClubData] = useState<any>({ leaderboard: [], badges: [], milestones: [], badge_catalog: [] });
-  const [scoreDrafts, setScoreDrafts] = useState<Record<number, { score: number; decision: string }>>({});
-  const [badgeDrafts, setBadgeDrafts] = useState<Record<number, string>>({});
+  const [reputation, setReputation] = useState<any | null>(null);
+  const [leaderboard, setLeaderboard] = useState<any[]>([]);
+  const [scoreDrafts, setScoreDrafts] = useState<Record<number, { score: string; decision: string }>>({});
+  const [badgeKey, setBadgeKey] = useState("exclusive_report");
+  const [badgeTitle, setBadgeTitle] = useState("خبرنگار اختصاصی");
+  const [badgeDescription, setBadgeDescription] = useState("گزارش اختصاصی معتبر ارسال کرده است.");
 
   const owner = admin?.role === "owner";
 
@@ -256,8 +257,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       media: item.media || [],
       replies: item.replies || [],
       reviews: item.reviews || [],
-      publication: item.publication || null,
-      scoreHistory: item.scoreHistory || []
+      publication: item.publication || null
     }));
 
     const firstUnread = details.find(x => x.message.status === "new")?.message.id ?? null;
@@ -285,6 +285,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
     setDetail(selected);
     setDetailId(selected?.message.id ?? null);
+    if (selected) {
+      const profile: any = await api(`/api/users/${userId}/reputation`);
+      setReputation(profile);
+    } else {
+      setReputation(null);
+    }
   }, [loadMessages]);
 
   const loadDetail = useCallback(async (id: number) => {
@@ -313,11 +319,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     setLogs(l.logs || []);
   }, [owner]);
 
-  const loadClubData = useCallback(async () => {
-    const d: any = await api("/api/club/leaderboard");
-    setClubData(d);
-  }, []);
-
   useEffect(() => {
     (async () => {
       try {
@@ -336,6 +337,10 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       loadMessages().catch(e => setError(e.message));
     }
   }, [admin, tab, loadMessages]);
+
+  useEffect(() => {
+    if (admin && tab === "reputation") loadLeaderboard().catch(e => setError(e.message));
+  }, [admin, tab]);
 
   // Automatic inbox refresh and new-message detection while the panel is open.
   useEffect(() => {
@@ -378,8 +383,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
               media: item.media || [],
               replies: item.replies || [],
               reviews: item.reviews || [],
-              publication: item.publication || null,
-              scoreHistory: item.scoreHistory || []
+              publication: item.publication || null
             }));
             const firstUnread = details.find(x => x.message.status === "new")?.message.id ?? null;
             if (firstUnread !== null) {
@@ -427,12 +431,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       loadOwnerData().catch(e => setError(e.message));
     }
   }, [admin, tab, loadOwnerData]);
-
-  useEffect(() => {
-    if (admin && tab === "club") {
-      loadClubData().catch(e => setError(e.message));
-    }
-  }, [admin, tab, loadClubData]);
 
   async function enableNotifications() {
     if (!("Notification" in window)) {
@@ -592,40 +590,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     });
   }
 
-  async function scoreMessage(id: number) {
-    const item = thread.find(x => x.message.id === id);
-    if (!item) return;
-    const draft = scoreDrafts[id] || {
-      score: Number(item.message.awarded_score || 0),
-      decision: item.message.score_decision || "unused"
-    };
-    await action(async () => {
-      const d: any = await api(`/api/messages/${id}/score`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft)
-      });
-      await loadConversation(item.message.user_id, id);
-      await loadMessages();
-      await loadClubData();
-      setNotice(`امتیاز ${draft.score} ثبت شد. مجموع امتیاز کاربر: ${d.total}`);
-    });
-  }
-
-  async function awardBadge(userId: number) {
-    const badgeKey = badgeDrafts[userId];
-    if (!badgeKey) return;
-    await action(async () => {
-      await api(`/api/users/${userId}/badges`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ badge_key: badgeKey })
-      });
-      await loadClubData();
-      setNotice("نشان افتخاری اعطا و به کاربر اطلاع داده شد.");
-    });
-  }
-
   async function blockUser(id: number, blocked: boolean) {
     await action(async () => {
       await api(`/api/users/${id}/block`, {
@@ -648,6 +612,50 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           ? { ...x, message: { ...x.message, is_blocked: blocked ? 1 : 0 } }
           : x
       ));
+    });
+  }
+
+  async function loadLeaderboard() {
+    const d: any = await api("/api/reputation/leaderboard?limit=100");
+    setLeaderboard(d.leaderboard || []);
+  }
+
+  async function saveScore(messageId: number) {
+    const draft = scoreDrafts[messageId];
+    if (!draft) return;
+    await action(async () => {
+      const d: any = await api(`/api/messages/${messageId}/score`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ score: Number(draft.score), decision: draft.decision })
+      });
+      const current = thread.find(x => x.message.id === messageId);
+      if (current) {
+        setThread(prev => prev.map(x => x.message.id === messageId
+          ? { ...x, message: { ...x.message, reputation_score: Number(draft.score), reputation_decision: draft.decision } }
+          : x));
+        if (detail?.message.id === messageId) {
+          setDetail({ ...detail, message: { ...detail.message, reputation_score: Number(draft.score), reputation_decision: draft.decision } });
+        }
+        const profile: any = await api(`/api/users/${current.message.user_id}/reputation`);
+        setReputation(profile);
+      }
+      setNotice(`امتیاز ثبت شد. مجموع امتیاز خبرنگار: ${Number(d.total_score || 0).toLocaleString("fa-IR")}${d.notification_sent ? " · اعلان تلگرام ارسال شد" : " · اعلان تلگرام ارسال نشد"}`);
+      loadLeaderboard().catch(() => {});
+    });
+  }
+
+  async function awardBadge() {
+    if (!activeMessage) return;
+    await action(async () => {
+      await api(`/api/users/${activeMessage.user_id}/badges`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ badge_key: badgeKey, title: badgeTitle, description: badgeDescription })
+      });
+      const profile: any = await api(`/api/users/${activeMessage.user_id}/reputation`);
+      setReputation(profile);
+      setNotice("نشان برای خبرنگار ثبت شد.");
     });
   }
 
@@ -690,7 +698,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const nav = [
     ["messages", "گفتگوها", "messages"],
     ["users", "کاربران", "users"],
-    ["club", "باشگاه خبرنگاران", "club"],
+    ["reputation", "باشگاه خبرنگاران", "award"],
     ...(owner
       ? [
           ["admins", "مدیران", "admins"],
@@ -806,7 +814,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const icons: Record<string, string> = {
     messages: "▤",
     users: "♙",
-    club: "🏆",
+    award: "🏆",
     admins: "♧",
     archive: "▣",
     activity: "◷",
@@ -1107,7 +1115,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                         <div style={{ fontSize: 10, color: m.status === "new" ? "#62b8f4" : "#8296a9", marginTop: 5 }}>
                           {label(m.status)}
                           {m.username ? ` · @${m.username}` : ""}
-                          <span style={{ color: "#e7bd65", marginRight: 7 }}>🏆 {Number(m.user_total_score || 0).toLocaleString("fa-IR")}</span>
                         </div>
                       </div>
                     </button>
@@ -1175,7 +1182,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                         <div style={{ fontSize: 11, color: "#91a4b7", marginTop: 4 }}>
                           {activeMessage?.username ? `@${activeMessage.username} · ` : ""}
                           {activeMessage?.telegram_id}
-                          <span style={{ color: "#e7bd65", marginRight: 9 }}> · 🏆 {Number(activeMessage?.user_total_score || 0).toLocaleString("fa-IR")} امتیاز</span>
                         </div>
                       </div>
                     </div>
@@ -1213,6 +1219,15 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                     </div>
                   </header>
 
+                  {reputation && (
+                    <div style={{ padding: "12px 16px", background: "#17212b", borderBottom: "1px solid #263442", display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
+                      <strong style={{ color: "#f5d58b" }}>⭐ {Number(reputation.total_score || 0).toLocaleString("fa-IR")} امتیاز</strong>
+                      <span style={{ fontSize: 12, color: "#b8c9d8" }}>🎖 {reputation.level}</span>
+                      <span style={{ fontSize: 12, color: "#91a4b7" }}>{Number(reputation.scored_messages || 0).toLocaleString("fa-IR")} گزارش امتیازگرفته</span>
+                      <span style={{ fontSize: 12, color: "#a9d6bd" }}>🏅 {(reputation.badges || []).map((b: any) => b.title).join("، ") || "هنوز نشانی ندارد"}</span>
+                    </div>
+                  )}
+
                   <div className="hv-chatbody">
                     <div className="hv-day">
                       تاریخچه کامل · {thread.length.toLocaleString("fa-IR")} پیام دریافتی
@@ -1249,6 +1264,32 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                           )}
                         </div>
 
+                        <div style={{ ...card, padding: 10, margin: "7px 0", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, maxWidth: 560 }}>
+                          <strong style={{ fontSize: 12, color: "#f5d58b" }}>⭐ امتیاز گزارش</strong>
+                          <select
+                            style={{ ...field, width: 105, padding: 7 }}
+                            value={scoreDrafts[item.message.id]?.score ?? String(item.message.reputation_score ?? 0)}
+                            onChange={e => setScoreDrafts(prev => ({ ...prev, [item.message.id]: { score: e.target.value, decision: prev[item.message.id]?.decision ?? item.message.reputation_decision ?? "unused" } }))}
+                          >
+                            {Array.from({ length: 11 }, (_, n) => <option key={n} value={String(n)}>{n} امتیاز</option>)}
+                          </select>
+                          <select
+                            style={{ ...field, width: 155, padding: 7 }}
+                            value={scoreDrafts[item.message.id]?.decision ?? item.message.reputation_decision ?? "unused"}
+                            onChange={e => setScoreDrafts(prev => ({ ...prev, [item.message.id]: { score: prev[item.message.id]?.score ?? String(item.message.reputation_score ?? 0), decision: e.target.value } }))}
+                          >
+                            <option value="unused">استفاده نشده</option>
+                            <option value="published">منتشر شده</option>
+                            <option value="analysis">استفاده تحلیلی</option>
+                          </select>
+                          <button style={primary} disabled={busy} onClick={() => saveScore(item.message.id)}>
+                            {item.message.reputation_score === null || item.message.reputation_score === undefined ? "ثبت امتیاز" : "ذخیره تغییرات"}
+                          </button>
+                          {item.message.reputation_score !== null && item.message.reputation_score !== undefined && (
+                            <span style={{ fontSize: 11, color: "#a9d6bd" }}>امتیاز فعلی: {item.message.reputation_score}/۱۰</span>
+                          )}
+                        </div>
+
                         {item.replies.map(r => (
                           <div key={r.id} className="hv-bubble hv-out">
                             <div style={{ fontSize: 10, color: "#a8d9f7", marginBottom: 4 }}>
@@ -1268,40 +1309,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                             سوابق بررسی: {item.reviews.map((r: any) => label(r.decision)).join("، ")}
                           </div>
                         )}
-
-                        <div style={{ background: "#17212b", border: "1px solid #344454", borderRadius: 10, padding: 10, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, maxWidth: 560 }}>
-                          <strong style={{ fontSize: 12, color: "#e7bd65" }}>⭐ امتیاز این پیام</strong>
-                          <select
-                            style={{ ...field, width: 100, padding: 8 }}
-                            value={String(scoreDrafts[item.message.id]?.score ?? item.message.awarded_score ?? 0)}
-                            onChange={e => setScoreDrafts(prev => ({ ...prev, [item.message.id]: {
-                              score: Number(e.target.value),
-                              decision: prev[item.message.id]?.decision || item.message.score_decision || "unused"
-                            }}))}
-                          >
-                            {Array.from({ length: 11 }, (_, n) => <option key={n} value={n}>{n} از ۱۰</option>)}
-                          </select>
-                          <select
-                            style={{ ...field, width: 160, padding: 8 }}
-                            value={scoreDrafts[item.message.id]?.decision ?? item.message.score_decision ?? "unused"}
-                            onChange={e => setScoreDrafts(prev => ({ ...prev, [item.message.id]: {
-                              score: prev[item.message.id]?.score ?? Number(item.message.awarded_score || 0),
-                              decision: e.target.value
-                            }}))}
-                          >
-                            <option value="unused">استفاده‌نشد</option>
-                            <option value="published">انتشار مستقیم</option>
-                            <option value="analysis">پست تحلیلی</option>
-                          </select>
-                          <button style={primary} disabled={busy} onClick={() => scoreMessage(item.message.id)}>
-                            {item.message.score_decision ? "ثبت اصلاح امتیاز" : "ثبت امتیاز و اطلاع به کاربر"}
-                          </button>
-                          {item.message.score_decision && <small style={{ color: "#91a4b7" }}>امتیاز فعلی: {Number(item.message.awarded_score || 0)} · {item.message.score_decision === "published" ? "انتشار مستقیم" : item.message.score_decision === "analysis" ? "پست تحلیلی" : "استفاده‌نشد"}</small>}
-                          {!!item.scoreHistory?.length && <div style={{ width: "100%", borderTop: "1px solid #344454", paddingTop: 7, marginTop: 3, display: "grid", gap: 5 }}>
-                            <small style={{ color: "#91a4b7" }}>سوابق تغییر امتیاز:</small>
-                            {item.scoreHistory.slice(0, 5).map((h: any) => <small key={h.id} style={{ color: "#91a4b7" }}>مدیر {h.admin_telegram_id} · {h.previous_score} ← {h.new_score} امتیاز · {date(h.created_at)}</small>)}
-                          </div>}
-                        </div>
 
                         {item.message.status === "needs_review" && (
                           <div style={{ display: "flex", flexDirection: "column", gap: 7, maxWidth: 420 }}>
@@ -1336,6 +1343,18 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                     {thread.length === 0 && (
                       <div className="hv-empty">پیامی برای این کاربر پیدا نشد.</div>
                     )}
+                  </div>
+
+                  <div style={{ padding: "12px 16px", borderTop: "1px solid #263442", background: "#121d28", display: "grid", gap: 8 }}>
+                    <strong style={{ fontSize: 13 }}>اعطای نشان افتخار</strong>
+                    <div className="hv-row">
+                      <input style={{ ...field, flex: 1, minWidth: 130 }} value={badgeTitle} onChange={e => setBadgeTitle(e.target.value)} placeholder="عنوان نشان" />
+                      <input style={{ ...field, flex: 1, minWidth: 130 }} value={badgeKey} onChange={e => setBadgeKey(e.target.value)} placeholder="شناسه یکتا" />
+                    </div>
+                    <div className="hv-row">
+                      <input style={{ ...field, flex: 1 }} value={badgeDescription} onChange={e => setBadgeDescription(e.target.value)} placeholder="دلیل اعطای نشان" />
+                      <button style={success} disabled={busy || !badgeKey.trim() || !badgeTitle.trim() || !badgeDescription.trim()} onClick={awardBadge}>اعطای نشان</button>
+                    </div>
                   </div>
 
                   <div className="hv-composer">
@@ -1528,50 +1547,29 @@ export default function Home({ loaderData }: Route.ComponentProps) {
               </section>
             )}
 
-            {tab === "club" && (
-              <section style={{ display: "grid", gap: 14, maxWidth: 1050 }}>
-                <div style={{ ...card, padding: 18 }}>
-                  <div className="hv-row" style={{ justifyContent: "space-between" }}>
-                    <div>
-                      <h3 style={{ margin: "0 0 6px" }}>🏆 باشگاه خبرنگاران حواشی</h3>
-                      <p style={{ color: "#91a4b7", margin: 0, fontSize: 13 }}>امتیازها از مجموع امتیاز نهایی پیام‌ها محاسبه می‌شوند. نشان‌های ویژه با تأیید مدیر اعطا می‌شوند.</p>
-                    </div>
-                    <button style={secondary} onClick={() => loadClubData().catch(e => setError(e.message))}>به‌روزرسانی</button>
-                  </div>
+            {tab === "reputation" && (
+              <section style={{ display: "grid", gap: 12, maxWidth: 1000 }}>
+                <div style={{ ...card, padding: 16 }}>
+                  <h3 style={{ marginTop: 0 }}>🏆 باشگاه خبرنگاران حواشی</h3>
+                  <p style={{ color: "#aebdca", fontSize: 13, lineHeight: 1.9, marginBottom: 0 }}>
+                    امتیاز هر گزارش فقط یک‌بار در مجموع محاسبه می‌شود؛ ویرایش امتیاز، سابقه قبلی را پاک نمی‌کند. رتبه‌ها بر اساس مجموع امتیاز نهایی گزارش‌ها هستند.
+                  </p>
                 </div>
                 <div style={{ ...card, padding: 16 }}>
-                  <h3 style={{ marginTop: 0 }}>رتبه‌بندی مشارکت‌کنندگان</h3>
-                  {clubData.leaderboard?.length ? clubData.leaderboard.map((u: any, index: number) => {
-                    const userBadges = (clubData.badges || []).filter((b: any) => b.user_id === u.id);
-                    const userMilestones = (clubData.milestones || []).filter((m: any) => m.user_id === u.id);
-                    return (
-                      <div key={u.id} style={{ borderTop: "1px solid #263442", padding: "14px 0", display: "grid", gap: 9 }}>
-                        <div className="hv-row" style={{ justifyContent: "space-between" }}>
-                          <strong>{index + 1}. {[u.first_name, u.last_name].filter(Boolean).join(" ") || "بدون نام"} {u.username ? `· @${u.username}` : ""}</strong>
-                          <strong style={{ color: "#e7bd65" }}>🏆 {Number(u.total_score).toLocaleString("fa-IR")} امتیاز</strong>
-                        </div>
-                        <small style={{ color: "#91a4b7" }}>امتیاز این ماه: {Number(u.monthly_score).toLocaleString("fa-IR")} · پیام‌های امتیازگرفته: {u.scored_messages} · سطح: {u.total_score >= 500 ? "سفیر حواشی" : u.total_score >= 300 ? "خبرنگار ویژه" : u.total_score >= 200 ? "خبرنگار فعال" : u.total_score >= 100 ? "خبرنگار حواشی" : "همراه حواشی"}</small>
-                        <div className="hv-row">
-                          {userMilestones.map((m: any) => <span key={m.milestone} style={{ background: "#3b3320", color: "#f3d78e", borderRadius: 20, padding: "4px 8px", fontSize: 11 }}>{m.title}</span>)}
-                          {userBadges.map((b: any) => <span key={b.badge_key} title={b.description} style={{ background: "#263746", color: "#b9dcf4", borderRadius: 20, padding: "4px 8px", fontSize: 11 }}>🏅 {b.title}</span>)}
-                        </div>
-                        <div className="hv-row">
-                          <select style={{ ...field, width: 230 }} value={badgeDrafts[u.id] || ""} onChange={e => setBadgeDrafts(prev => ({ ...prev, [u.id]: e.target.value }))}>
-                            <option value="">اعطای نشان ویژه...</option>
-                            {(clubData.badge_catalog || []).map((b: any) => <option key={b.key} value={b.key}>{b.title} — {b.description}</option>)}
-                          </select>
-                          <button style={secondary} disabled={!badgeDrafts[u.id] || busy} onClick={() => awardBadge(u.id)}>اعطای نشان و اطلاع به کاربر</button>
-                          <button style={secondary} onClick={() => { setTab("messages"); loadConversation(u.id).catch(e => setError(e.message)); }}>گفتگو</button>
-                        </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                    <h3 style={{ margin: 0 }}>جدول رتبه‌بندی</h3>
+                    <button style={secondary} onClick={() => loadLeaderboard().catch(e => setError(e.message))}>به‌روزرسانی</button>
+                  </div>
+                  {leaderboard.length === 0 ? <p style={{ color: "#91a4b7" }}>هنوز امتیازی ثبت نشده است.</p> : leaderboard.map((u, i) => (
+                    <div key={u.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderBottom: "1px solid #263442" }}>
+                      <strong style={{ color: "#f5d58b", width: 28 }}>#{(i + 1).toLocaleString("fa-IR")}</strong>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <strong>{`خبرنگار ${String(i + 1).padStart(2, "0")}`}</strong>
+                        <div style={{ color: "#91a4b7", fontSize: 11 }}>{u.level} · {Number(u.scored_messages || 0).toLocaleString("fa-IR")} گزارش امتیازگرفته</div>
                       </div>
-                    );
-                  }) : <p style={{ color: "#91a4b7" }}>هنوز امتیازی ثبت نشده است. بعد از امتیازدهی به اولین پیام، رتبه‌بندی اینجا نمایش داده می‌شود.</p>}
-                </div>
-                <div style={{ ...card, padding: 16 }}>
-                  <h3 style={{ marginTop: 0 }}>راهنمای نشان‌های مخفی</h3>
-                  <div style={{ display: "grid", gap: 8 }}>
-                    {(clubData.badge_catalog || []).map((b: any) => <div key={b.key} style={{ borderTop: "1px solid #263442", paddingTop: 9 }}><strong>🏅 {b.title}</strong><div style={{ color: "#91a4b7", fontSize: 12, marginTop: 4 }}>{b.description}</div></div>)}
-                  </div>
+                      <strong>{Number(u.total_score || 0).toLocaleString("fa-IR")} ⭐</strong>
+                    </div>
+                  ))}
                 </div>
               </section>
             )}
