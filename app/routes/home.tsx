@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Route } from "./+types/home";
 
 type Admin = { telegram_id: string; role: "owner" | "admin" };
@@ -178,6 +178,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [tab, setTab] = useState("messages");
   const [messages, setMessages] = useState<Message[]>([]);
   const [total, setTotal] = useState(0);
+  const [statusCounts, setStatusCounts] = useState({ new: 0, read: 0, needs_review: 0, archived: 0 });
+  const [notificationText, setNotificationText] = useState("");
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const pollingRef = useRef(false);
+  const latestSeenRef = useRef(0);
+  const activeUserRef = useRef<number | null>(null);
 
   const [offset, setOffset] = useState(0);
   const [status, setStatus] = useState("");
@@ -223,6 +229,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     const d: any = await api(`/api/messages?${p}`);
     setMessages(d.messages || []);
     setTotal(d.total || 0);
+    setStatusCounts(d.status_counts || { new: 0, read: 0, needs_review: 0, archived: 0 });
+    const newest = Number(d.latest_message_id || 0);
+    if (latestSeenRef.current === 0) latestSeenRef.current = newest;
   }, [offset, status, query, from, to]);
 
   // دریافت تاریخچه کامل گفتگو با یک درخواست به Worker
@@ -238,6 +247,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     }));
 
     setThread(details);
+    activeUserRef.current = userId;
 
     const selected =
       details.find(x => x.message.id === preferredId) ||
@@ -293,6 +303,71 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     }
   }, [admin, tab, loadMessages]);
 
+  // Automatic inbox refresh and new-message detection while the panel is open.
+  useEffect(() => {
+    if (!admin || tab !== "messages") return;
+
+    let cancelled = false;
+    const poll = async () => {
+      if (pollingRef.current || cancelled) return;
+      pollingRef.current = true;
+      try {
+        const p = new URLSearchParams({ limit: "100", offset: String(offset) });
+        if (status) p.set("status", status);
+        if (query) p.set("q", query);
+        if (from) p.set("from", from);
+        if (to) p.set("to", to);
+        const d: any = await api(`/api/messages?${p}`);
+        if (cancelled) return;
+        setMessages(d.messages || []);
+        setTotal(d.total || 0);
+        setStatusCounts(d.status_counts || { new: 0, read: 0, needs_review: 0, archived: 0 });
+        const newest = Number(d.latest_message_id || 0);
+    
+        if (latestSeenRef.current && newest > latestSeenRef.current) {
+          const message = "پیام جدید دریافت شد.";
+          setNotificationText(message);
+          setNotice(message);
+          if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+            new Notification("حواشی · پیام جدید", { body: message });
+          }
+          window.setTimeout(() => setNotificationText(""), 6500);
+        }
+        latestSeenRef.current = Math.max(latestSeenRef.current, newest);
+
+        const activeUser = activeUserRef.current;
+        if (activeUser !== null) {
+          const conversation: any = await api(`/api/users/${activeUser}/conversation`);
+          if (!cancelled) {
+            const details: Detail[] = (conversation.conversation || []).map((item: any) => ({
+              message: item.message,
+              media: item.media || [],
+              replies: item.replies || [],
+              reviews: item.reviews || [],
+              publication: item.publication || null
+            }));
+            setThread(details);
+            setDetail(current =>
+              details.find(x => x.message.id === current?.message.id) || details[details.length - 1] || null
+            );
+            setDetailId(current =>
+              details.some(x => x.message.id === current)
+                ? current
+                : (details[details.length - 1]?.message.id ?? null)
+            );
+          }
+        }
+      } catch (e: any) {
+        if (!cancelled && e.message !== "Unauthorized") setError(e.message || "خطا در تازه‌سازی خودکار");
+      } finally {
+        pollingRef.current = false;
+      }
+    };
+
+    const timer = window.setInterval(poll, 7000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [admin, tab, offset, status, query, from, to]);
+
   useEffect(() => {
     if (admin && tab === "users") {
       loadUsers().catch(e => setError(e.message));
@@ -304,6 +379,16 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       loadOwnerData().catch(e => setError(e.message));
     }
   }, [admin, tab, loadOwnerData]);
+
+  async function enableNotifications() {
+    if (!("Notification" in window)) {
+      setError("این مرورگر اعلان دسکتاپ را پشتیبانی نمی‌کند.");
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    setNotificationsEnabled(permission === "granted");
+    setNotice(permission === "granted" ? "اعلان‌های مرورگر فعال شد." : "اجازه اعلان داده نشد؛ اعلان داخل پنل همچنان فعال است.");
+  }
 
   async function login(e: React.FormEvent) {
     e.preventDefault();
@@ -337,6 +422,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       setMessages([]);
       setThread([]);
       setDetail(null);
+      activeUserRef.current = null;
+      latestSeenRef.current = 0;
     }
   }
 
@@ -797,12 +884,18 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                 setDetail(null);
                 setThread([]);
                 setDetailId(null);
+                activeUserRef.current = null;
                 setError("");
                 setNotice("");
               }}
             >
               <span className="hv-nav-icon">{icons[icon]}</span>
               <span className="hv-navtext">{title}</span>
+              {key === "messages" && statusCounts.new > 0 && (
+                <span style={{ marginRight: "auto", minWidth: 21, padding: "2px 6px", borderRadius: 12, background: "#d94f62", color: "white", fontSize: 10, textAlign: "center" }}>
+                  {statusCounts.new > 99 ? "۹۹+" : statusCounts.new.toLocaleString("fa-IR")}
+                </span>
+              )}
             </button>
           ))}
 
@@ -825,20 +918,33 @@ export default function Home({ loaderData }: Route.ComponentProps) {
               <div className="hv-listhead">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 13 }}>
                   <strong style={{ fontSize: 19 }}>گفتگوها</strong>
-                  <span style={{ fontSize: 12, color: "#91a4b7" }}>
-                    {total.toLocaleString("fa-IR")}
+                  <span style={{ fontSize: 11, color: "#91a4b7" }}>
+                    {total.toLocaleString("fa-IR")} · جدید {statusCounts.new.toLocaleString("fa-IR")}
                   </span>
                 </div>
 
                 <input
                   style={field}
-                  placeholder="جست‌وجوی پیام یا کاربر"
+                  placeholder="جست‌وجوی متن، نام، نام خانوادگی، آیدی یا شناسه تلگرام"
                   value={query}
                   onChange={e => {
                     setOffset(0);
                     setQuery(e.target.value);
                   }}
                 />
+
+                <div className="hv-row" style={{ marginTop: 9 }}>
+                  <button style={secondary} onClick={enableNotifications} title="فعال‌کردن اعلان مرورگر">
+                    {notificationsEnabled ? "اعلان فعال است" : "فعال‌سازی اعلان"}
+                  </button>
+                  <span style={{ fontSize: 11, color: "#91a4b7" }}>تازه‌سازی خودکار هر ۷ ثانیه</span>
+                </div>
+
+                {notificationText && (
+                  <div style={{ marginTop: 9, padding: "8px 10px", borderRadius: 8, background: "#21483f", color: "#a9ead4", fontSize: 12 }}>
+                    {notificationText}
+                  </div>
+                )}
 
                 <div className="hv-row" style={{ marginTop: 9 }}>
                   <select
@@ -851,7 +957,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                   >
                     <option value="">همه گفتگوها</option>
                     {["new", "read", "needs_review", "archived"].map(x => (
-                      <option key={x} value={x}>{label(x)}</option>
+                      <option key={x} value={x}>{label(x)} · {(statusCounts as any)[x].toLocaleString("fa-IR")}</option>
                     ))}
                   </select>
 
@@ -957,6 +1063,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                           setDetail(null);
                           setThread([]);
                           setDetailId(null);
+                          activeUserRef.current = null;
                         }}
                       >
                         ‹
