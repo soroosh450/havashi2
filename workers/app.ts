@@ -325,9 +325,9 @@ app.get("/api/messages",async c=>{
   if(status){where+=" AND m.status=?";values.push(status);}
   if(userId){where+=" AND m.user_id=?";values.push(Number(userId));}
   if(search){
-    where+=" AND (m.text_content LIKE ? OR m.caption LIKE ? OR u.username LIKE ? OR u.first_name LIKE ? OR u.telegram_id LIKE ?)";
+    where+=" AND (m.text_content LIKE ? OR m.caption LIKE ? OR u.username LIKE ? OR u.first_name LIKE ? OR u.last_name LIKE ? OR u.telegram_id LIKE ?)";
     const term=`%${search}%`;
-    values.push(term,term,term,term,term);
+    values.push(term,term,term,term,term,term);
   }
   if(from){where+=" AND datetime(m.created_at)>=datetime(?)";values.push(from);}
   if(to){where+=" AND datetime(m.created_at)<=datetime(?)";values.push(to);}
@@ -343,10 +343,19 @@ app.get("/api/messages",async c=>{
     LIMIT ? OFFSET ?
   `;
 
-  const [result,total]=await Promise.all([
+  const [result,total,statusCounts,latest]=await Promise.all([
     c.env.DB.prepare(messageSql).bind(...values,limit,offset).all(),
     c.env.DB.prepare(`SELECT COUNT(*) total FROM messages m JOIN users u ON u.id=m.user_id ${where}`)
-      .bind(...values).first<any>()
+      .bind(...values).first<any>(),
+    c.env.DB.prepare(`
+      SELECT
+        SUM(CASE WHEN status='new' THEN 1 ELSE 0 END) AS new,
+        SUM(CASE WHEN status='read' THEN 1 ELSE 0 END) AS read,
+        SUM(CASE WHEN status='needs_review' THEN 1 ELSE 0 END) AS needs_review,
+        SUM(CASE WHEN status='archived' THEN 1 ELSE 0 END) AS archived
+      FROM messages
+    `).first<any>(),
+    c.env.DB.prepare("SELECT COALESCE(MAX(id),0) AS latest_message_id FROM messages").first<any>()
   ]);
 
   const messages=(result.results||[]) as any[];
@@ -376,6 +385,8 @@ app.get("/api/messages",async c=>{
     limit,
     offset,
     total:total?.total||0,
+    status_counts:{new:statusCounts?.new||0,read:statusCounts?.read||0,needs_review:statusCounts?.needs_review||0,archived:statusCounts?.archived||0},
+    latest_message_id:latest?.latest_message_id||0,
     has_more:messages.length===limit
   });
 });
