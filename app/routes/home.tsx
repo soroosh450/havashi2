@@ -225,33 +225,17 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     setTotal(d.total || 0);
   }, [offset, status, query, from, to]);
 
-  // دریافت تمام پیام‌های یک کاربر و جزئیات هر پیام
+  // دریافت تاریخچه کامل گفتگو با یک درخواست به Worker
   const loadConversation = useCallback(async (userId: number, preferredId?: number) => {
-    const result: any = await api(
-      `/api/messages?user_id=${userId}&limit=100&offset=0`
-    );
+    const result: any = await api(`/api/users/${userId}/conversation`);
 
-    const rows: Message[] = (result.messages || []).slice().reverse();
-
-    const details: Detail[] = await Promise.all(
-      rows.map(async (message) => {
-        const d: any = await api(`/api/messages/${message.id}`);
-
-        return {
-          ...d,
-          message: {
-            ...d.message,
-            ...message
-          },
-          media: d.media || message.media || [],
-          replies: d.replies || [],
-          reviews: d.reviews || [],
-          publication: d.publication || null
-        };
-      })
-    );
-
-    details.sort((a, b) => a.message.id - b.message.id);
+    const details: Detail[] = (result.conversation || []).map((item: any) => ({
+      message: item.message,
+      media: item.media || [],
+      replies: item.replies || [],
+      reviews: item.reviews || [],
+      publication: item.publication || null
+    }));
 
     setThread(details);
 
