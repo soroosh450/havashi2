@@ -136,6 +136,41 @@ function milestoneTitle(points: number) {
   return "خبرنگار حواشی";
 }
 
+async function checkTelegramMessageCooldown(db: D1Database, telegramId: string) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS telegram_message_limits (
+      telegram_id TEXT PRIMARY KEY,
+      next_allowed_at INTEGER NOT NULL,
+      last_notice_at INTEGER
+    )
+  `).run();
+
+  const claim = await db.prepare(`
+    INSERT INTO telegram_message_limits (telegram_id, next_allowed_at, last_notice_at)
+    VALUES (?, unixepoch() + 10, NULL)
+    ON CONFLICT(telegram_id) DO UPDATE SET
+      next_allowed_at = unixepoch() + 10
+    WHERE telegram_message_limits.next_allowed_at <= unixepoch()
+  `).bind(telegramId).run();
+
+  if (claim.meta.changes > 0) return { allowed: true, remaining: 0, shouldNotify: false };
+
+  const limit = await db.prepare(`
+    SELECT next_allowed_at, last_notice_at FROM telegram_message_limits WHERE telegram_id=?
+  `).bind(telegramId).first<any>();
+  const now = Math.floor(Date.now() / 1000);
+  const remaining = Math.max(1, Number(limit?.next_allowed_at || now + 10) - now);
+  const shouldNotify = !limit?.last_notice_at || Number(limit.last_notice_at) <= now - 10;
+
+  if (shouldNotify) {
+    await db.prepare(`
+      UPDATE telegram_message_limits SET last_notice_at=? WHERE telegram_id=?
+    `).bind(now, telegramId).run();
+  }
+
+  return { allowed: false, remaining, shouldNotify };
+}
+
 async function handleTelegramMessage(env: Env, message: TelegramMessage, updateId: number) {
   const db = env.DB;
   const alreadyStored = await db.prepare("SELECT id FROM messages WHERE telegram_update_id=? LIMIT 1")
@@ -197,6 +232,17 @@ async function handleTelegramMessage(env: Env, message: TelegramMessage, updateI
       chat_id: sender.id,
       text: `⭐ امتیاز کل: ${profile?.total_score || 0}\n🎖 سطح: ${level}\n📰 گزارش‌های امتیازگرفته: ${profile?.scored_messages || 0}\n\nنشان‌ها:\n${badgeText}`
     });
+    return;
+  }
+
+  const cooldown = await checkTelegramMessageCooldown(db, String(sender.id));
+  if (!cooldown.allowed) {
+    if (cooldown.shouldNotify) {
+      await telegramApi(env, "sendMessage", {
+        chat_id: sender.id,
+        text: `برای ارسال پیام بعدی لطفاً ${cooldown.remaining} ثانیه صبر کن. هر کاربر می‌تواند هر ۱۰ ثانیه یک پیام ارسال کند.`,
+      });
+    }
     return;
   }
 
