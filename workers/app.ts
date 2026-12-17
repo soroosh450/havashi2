@@ -467,7 +467,7 @@ app.get("/api/users",async c=>{
   const [result,count]=await Promise.all([c.env.DB.prepare(sql).bind(...values).all(),c.env.DB.prepare("SELECT COUNT(*) total FROM users").first<any>()]);
   return jsonSuccess({users:result.results||[],total:count?.total||0,limit,offset});
 });
-// Complete conversation for one user in a single HTTP request
+// Complete conversation for one user with batched D1 queries
 app.get("/api/users/:id/conversation",async c=>{
   const admin=await requireAdmin(c.env.DB,c.req.raw);
   if(!admin)return jsonError("Unauthorized",401);
@@ -475,37 +475,38 @@ app.get("/api/users/:id/conversation",async c=>{
   const userId=Number(c.req.param("id"));
   if(!Number.isInteger(userId)||userId<1)return jsonError("Invalid user ID");
 
-  const user=await c.env.DB.prepare(
-    "SELECT id,telegram_id,first_name,last_name,username,is_blocked FROM users WHERE id=?"
-  ).bind(userId).first<any>();
+  // Fetch the user and message history together.
+  const [userResult,messageResult]=await c.env.DB.batch([
+    c.env.DB.prepare(
+      "SELECT id,telegram_id,first_name,last_name,username,is_blocked FROM users WHERE id=?"
+    ).bind(userId),
+    c.env.DB.prepare(`
+      SELECT m.*,u.telegram_id,u.first_name,u.last_name,u.username,u.is_blocked
+      FROM messages m
+      JOIN users u ON u.id=m.user_id
+      WHERE m.user_id=?
+      ORDER BY m.id ASC
+      LIMIT 400
+    `).bind(userId)
+  ]);
 
+  const user=((userResult.results||[]) as any[])[0]||null;
   if(!user)return jsonError("User not found",404);
 
-  const messageResult=await c.env.DB.prepare(`
-    SELECT m.*,u.telegram_id,u.first_name,u.last_name,u.username,u.is_blocked
-    FROM messages m
-    JOIN users u ON u.id=m.user_id
-    WHERE m.user_id=?
-    ORDER BY m.id ASC
-    LIMIT 400
-  `).bind(userId).all();
-
   const messages=(messageResult.results||[]) as any[];
-
-  if(messages.length===0){
-    return jsonSuccess({user,conversation:[]});
-  }
+  if(messages.length===0)return jsonSuccess({user,conversation:[]});
 
   const messageIds=messages.map(m=>m.id);
   const messageMarks=messageIds.map(()=>"?").join(",");
 
-  const [mediaResult,repliesResult,reviewsResult,publicationResult]=await Promise.all([
+  // One D1 batch retrieves all related records.
+  const [mediaResult,repliesResult,reviewsResult,publicationResult]=await c.env.DB.batch([
     c.env.DB.prepare(`
       SELECT id,message_id,file_name,mime_type,file_size,media_type
       FROM media
       WHERE message_id IN (${messageMarks})
       ORDER BY id ASC
-    `).bind(...messageIds).all(),
+    `).bind(...messageIds),
 
     c.env.DB.prepare(`
       SELECT r.*,a.role
@@ -513,20 +514,20 @@ app.get("/api/users/:id/conversation",async c=>{
       LEFT JOIN admins a ON a.telegram_id=r.admin_telegram_id
       WHERE r.original_message_id IN (${messageMarks})
       ORDER BY r.id ASC
-    `).bind(...messageIds).all(),
+    `).bind(...messageIds),
 
     c.env.DB.prepare(`
       SELECT *
       FROM message_reviews
       WHERE message_id IN (${messageMarks})
       ORDER BY id ASC
-    `).bind(...messageIds).all(),
+    `).bind(...messageIds),
 
     c.env.DB.prepare(`
       SELECT post_number,message_id,published_at
       FROM published_posts
       WHERE message_id IN (${messageMarks})
-    `).bind(...messageIds).all()
+    `).bind(...messageIds)
   ]);
 
   const media=(mediaResult.results||[]) as any[];
@@ -549,23 +550,50 @@ app.get("/api/users/:id/conversation",async c=>{
     replyMedia=(replyMediaResult.results||[]) as any[];
   }
 
-  const conversation=messages.map(message=>{
-    const messageMedia=media.filter(x=>x.message_id===message.id);
-    const messageReplies=replies
-      .filter(x=>x.original_message_id===message.id)
-      .map(reply=>({
-        ...reply,
-        media:replyMedia.filter(x=>x.reply_id===reply.id)
-      }));
+  // Group related records once instead of repeatedly filtering every array.
+  const mediaByMessage=new Map<number,any[]>();
+  for(const item of media){
+    const list=mediaByMessage.get(item.message_id)||[];
+    list.push(item);
+    mediaByMessage.set(item.message_id,list);
+  }
 
-    return {
-      message,
-      media:messageMedia,
-      replies:messageReplies,
-      reviews:reviews.filter(x=>x.message_id===message.id),
-      publication:publications.find(x=>x.message_id===message.id)||null
-    };
-  });
+  const repliesByMessage=new Map<number,any[]>();
+  for(const reply of replies){
+    const list=repliesByMessage.get(reply.original_message_id)||[];
+    list.push(reply);
+    repliesByMessage.set(reply.original_message_id,list);
+  }
+
+  const replyMediaByReply=new Map<number,any[]>();
+  for(const item of replyMedia){
+    const list=replyMediaByReply.get(item.reply_id)||[];
+    list.push(item);
+    replyMediaByReply.set(item.reply_id,list);
+  }
+
+  const reviewsByMessage=new Map<number,any[]>();
+  for(const review of reviews){
+    const list=reviewsByMessage.get(review.message_id)||[];
+    list.push(review);
+    reviewsByMessage.set(review.message_id,list);
+  }
+
+  const publicationByMessage=new Map<number,any>();
+  for(const publication of publications){
+    publicationByMessage.set(publication.message_id,publication);
+  }
+
+  const conversation=messages.map(message=>({
+    message,
+    media:mediaByMessage.get(message.id)||[],
+    replies:(repliesByMessage.get(message.id)||[]).map(reply=>({
+      ...reply,
+      media:replyMediaByReply.get(reply.id)||[]
+    })),
+    reviews:reviewsByMessage.get(message.id)||[],
+    publication:publicationByMessage.get(message.id)||null
+  }));
 
   return jsonSuccess({user,conversation});
 });
