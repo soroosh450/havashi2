@@ -651,7 +651,7 @@ app.get("/api/users/:id/conversation",async c=>{
       FROM messages m
       JOIN users u ON u.id=m.user_id
       WHERE m.user_id=?
-      ORDER BY m.id ASC
+      ORDER BY m.id DESC
       LIMIT 400
     `).bind(userId)
   ]);
@@ -659,7 +659,8 @@ app.get("/api/users/:id/conversation",async c=>{
   const user=((userResult.results||[]) as any[])[0]||null;
   if(!user)return jsonError("User not found",404);
 
-  const messages=(messageResult.results||[]) as any[];
+  // Fetch the newest 400 messages, then restore chronological order for the UI.
+  const messages=((messageResult.results||[]) as any[]).slice().reverse();
   if(messages.length===0)return jsonSuccess({user,conversation:[]});
 
   const messageIds=messages.map(m=>m.id);
