@@ -186,6 +186,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const pollingRef = useRef(false);
   const latestSeenRef = useRef(0);
   const activeUserRef = useRef<number | null>(null);
+  const chatBodyRef = useRef<HTMLDivElement | null>(null);
+  const scrollToLatestOnNextThreadRef = useRef(false);
   const unreadBoundaryRef = useRef<number | null>(null);
   const [unreadBoundaryId, setUnreadBoundaryId] = useState<number | null>(null);
 
@@ -198,6 +200,13 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [thread, setThread] = useState<Detail[]>([]);
   const [detailId, setDetailId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!scrollToLatestOnNextThreadRef.current) return;
+    scrollToLatestOnNextThreadRef.current = false;
+    const element = chatBodyRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [thread]);
 
   const [replyText, setReplyText] = useState("");
   const [replyFile, setReplyFile] = useState<File | null>(null);
@@ -276,6 +285,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       await loadMessages().catch(() => {});
     }
 
+    scrollToLatestOnNextThreadRef.current = true;
     setThread(details);
     activeUserRef.current = userId;
 
@@ -1241,7 +1251,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                     </div>
                   )}
 
-                  <div className="hv-chatbody">
+                  <div className="hv-chatbody" ref={chatBodyRef}>
                     <div className="hv-day">
                       تاریخچه کامل · {thread.length.toLocaleString("fa-IR")} پیام دریافتی
                     </div>
